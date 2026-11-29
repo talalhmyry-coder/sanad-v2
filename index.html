@@ -662,6 +662,41 @@ details.sg-more{margin-top:10px}details.sg-more summary{min-height:44px;display:
 .sg-check input{width:22px;height:22px;flex:0 0 auto;accent-color:var(--sg-em)}
 @media (prefers-reduced-motion:no-preference){.sg-sheet{animation:sgup .22s ease-out}@keyframes sgup{from{transform:translateY(40px);opacity:.4}}}
 </style>
+<style id="sanad-exam-css">
+  .ex-h{font-size:1.05rem;margin:18px 0 10px;color:var(--navy)}
+  .ex-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0}
+  .ex-stat{background:var(--surface);border:2px solid var(--gold);border-radius:16px;padding:12px;text-align:center}
+  .ex-stat b{display:block;font-size:1.35rem;font-weight:800}
+  .ex-stat small{opacity:.75}
+  .ex-box{margin-bottom:12px}
+  .ex-q{margin-bottom:12px}
+  .ex-qm{font-size:.82rem;opacity:.75;margin-bottom:6px;font-weight:700}
+  .ex-tf{display:flex;gap:10px}
+  .ex-btn{flex:1;border:2px solid var(--line);background:var(--surface);border-radius:14px;padding:12px;font-size:1rem;font-weight:700;cursor:pointer;transition:all .2s}
+  .ex-btn.sel{background:var(--navy);border-color:var(--gold);color:#fff}
+  .opt.ex-sel{border-color:var(--gold);background:var(--navy);color:#fff}
+  .opt.ex-sel .ol{background:var(--gold);color:var(--navy)}
+  .ex-ta{width:100%;border:2px solid var(--line);border-radius:14px;padding:12px;font-family:inherit;font-size:1rem;resize:vertical;background:var(--surface);color:var(--navy)}
+  .ex-cc{font-size:.78rem;opacity:.65;margin-top:4px;text-align:left;direction:ltr}
+  .ex-warn{color:var(--wrong);font-size:.85rem;margin-top:6px;font-weight:700}
+  .ex-err{background:var(--surface);border:2px solid var(--wrong);color:var(--wrong);border-radius:14px;padding:12px;margin:12px 0;display:flex;flex-direction:column;gap:10px}
+  .ex-err[hidden]{display:none}
+  .ex-prog{display:flex;justify-content:space-between;font-weight:800;margin-bottom:8px}
+  .ex-modal{position:fixed;inset:0;background:rgba(11,25,44,.6);display:flex;align-items:flex-end;justify-content:center;z-index:9999;padding:12px}
+  .ex-mbox{background:var(--surface);border-radius:20px;padding:20px;width:100%;max-width:480px}
+  .ex-mbox h3{margin-bottom:8px}
+  .ex-mrow{display:flex;flex-direction:column;gap:10px;margin-top:14px}
+  .ex-score{text-align:center}
+  .ex-score.ok{border:2px solid var(--emerald)}
+  .ex-score.no{border:2px solid var(--wrong)}
+  .ex-big{font-size:2rem;font-weight:800}
+  .ex-pct{font-size:1.2rem;font-weight:700;margin-bottom:6px}
+  .ex-r{margin-bottom:10px}
+  .ex-r.ok{border-inline-start:5px solid var(--emerald)}
+  .ex-r.no{border-inline-start:5px solid var(--wrong)}
+  .ex-ca{font-weight:700;color:var(--emerald)}
+  .ex-ul{padding-inline-start:20px}
+</style>
 </head>
 <body>
 
@@ -899,7 +934,7 @@ async function api(action, extra, timeoutMs){
     try { res = raw ? JSON.parse(raw) : null; } catch (_) {}
     if (!res || typeof res !== "object") throw new Error("رد غير مفهوم من الخادم (HTTP " + r.status + ")");
     if (!r.ok || res.ok === false){
-      const e = new Error(res.message || ("HTTP " + r.status)); e.server = true; e.code = res.error_code || res.error || ""; throw e;
+      const e = new Error(res.message || ("HTTP " + r.status)); e.server = true; e.res = res; e.code = res.error_code || res.error || ""; throw e;
     }
     return res;
   } finally { clearTimeout(timer); }
@@ -978,7 +1013,7 @@ const SanadGems = (function(){
       { id: "qutaibi_shilin", group: "الخيار 2", name: "بنك القطيبي أو محفظة شلن (Shilin)",      account: "4000000000", holder: "منصة سند الأكاديمية" }
     ]
   };
-  let balance = 0, selPack = null, selMethod = null, busy = false, lastFocus = null;
+  let balance = 0, balLoaded = false, selPack = null, selMethod = null, busy = false, lastFocus = null;
   const setError = (m) => { $("gwError").textContent = m || ""; };
 
   function pickGems(o){
@@ -997,7 +1032,7 @@ const SanadGems = (function(){
   }
   // refresh(res): يقرأ gems_balance من ردّ الخادم (في الجذر أو داخل student) ويحدّث الهيدر؛ بلا وسيط يعيد العرض فقط
   function refresh(res){
-    try{ const n = pickGems(res); if (n != null) balance = n; render(); }catch(_){}
+    try{ const n = pickGems(res); if (n != null){ balance = n; balLoaded = true; } render(); }catch(_){}
   }
 
   function buildPackages(){
@@ -1092,7 +1127,7 @@ const SanadGems = (function(){
   $("gwSubmit").addEventListener("click", submit);
   $("gwOverlay").addEventListener("mousedown", (e) => { if (e.target === $("gwOverlay")) close(); });
   document.addEventListener("keydown", onKey);
-  return { open, close, refresh };
+  return { open, close, refresh, get balance(){ return balLoaded ? balance : null; } };
 })();
 
 
@@ -1326,7 +1361,11 @@ function openLesson(L){
   $("lesson-title").textContent = L.title || L.name || L.lesson_name || "المحاضرة";
   $("deriv-view").replaceChildren();
   document.querySelectorAll(".deriv").forEach(d => d.classList.remove("on"));
+  examReset();
+  const isEx = isExamCode(L && L.lesson_code);
+  setExamMode(isEx);
   go("lesson");
+  if (isEx) examStart();
 }
 
 /* ---------- محتوى المحاضرة: get-lesson (صف Lesson_Assets كاملاً) ---------- */
@@ -1373,7 +1412,8 @@ function normLesson(r){
     cards: normCards(r.Flashcards_JSON),
     quiz: normQuiz(r.Quiz_Data_JSON),
     video: pickUrl(r, /video/i),
-    audio: pickUrl(r, /audio|podcast/i)
+    audio: pickUrl(r, /audio|podcast/i),
+    unit_exam: parseUnitExam(r.Unit_Exam_Package_JSON)
   };
 }
 async function loadLesson(L){
@@ -1397,8 +1437,258 @@ document.querySelectorAll(".deriv").forEach(btn => btn.addEventListener("click",
   if (failed && failed.code !== "LESSON_NOT_FOUND"){
     const b = el("div", "box"); b.appendChild(el("p", "", errText(failed))); v.appendChild(b); return;
   }
+  if (full && full.unit_exam && full.unit_exam.is_exam === true){
+    document.querySelectorAll(".deriv").forEach(d => d.classList.remove("on"));
+    setExamMode(true); examIntro(full); return;
+  }
   ({ explain: viewExplain, mindmap: viewMindmap, cards: viewCards, quiz: startQuiz, video: viewVideo, podcast: viewPodcast })[btn.dataset.d](v, full || {});
 }));
+
+/* ---------- اختبار نهاية الوحدة (المرحلة 4) ----------
+   الواجهة لا ترسل أي درجات: التصحيح والخصم والمكافأة كلها على الخادم. حقول الإجابة/الشرح لا تُحفظ ولا تُعرض قبل التسليم. */
+const EXAM_DEF = { total: 100, pass: 80, fee: 5, reward: 50 };
+const isExamCode = (c) => /-EXAM$/i.test(String(c == null ? "" : c).trim());
+let exState = { full: null, tf: {}, mcq: {}, open: {}, busy: false };
+function examReset(){ exState = { full: null, tf: {}, mcq: {}, open: {}, busy: false }; }
+function setExamMode(on){
+  const d = document.querySelector("#s-lesson .derivs"), e = document.querySelector("#s-lesson .enrich");
+  if (d) d.hidden = !!on;
+  if (e) e.hidden = !!on;
+}
+function parseUnitExam(raw){
+  const p = parseMaybeJSON(raw);
+  if (!p || typeof p !== "object" || Array.isArray(p)) return null;
+  const num = (v, d) => { const n = Number(v); return (v !== "" && v != null && Number.isFinite(n)) ? n : d; };
+  const list = (v) => Array.isArray(v) ? v : [];
+  const optTxt = (o) => (o && typeof o === "object") ? String(o.text ?? o.label ?? o.option ?? o.value ?? "") : String(o == null ? "" : o);
+  // قائمة بيضاء صريحة: لا نحتفظ بأي حقل إجابة/شرح/نموذج
+  const tf = list(p.true_false_questions).map(q => (q && typeof q === "object") ? { id: String(q.id ?? ""), marks: num(q.marks, 5), statement: String(q.statement ?? q.question ?? "") } : null).filter(q => q && q.id && q.statement);
+  const mcq = list(p.mcq_questions).map(q => (q && typeof q === "object") ? { id: String(q.id ?? ""), marks: num(q.marks, 10), question: String(q.question ?? ""), options: list(q.options).map(optTxt) } : null).filter(q => q && q.id && q.question && q.options.length >= 2);
+  const open = list(p.open_diagnostic_questions).map(q => (q && typeof q === "object") ? { id: String(q.id ?? ""), marks: num(q.marks, 20), prompt: String(q.question_prompt ?? q.question ?? "") } : null).filter(q => q && q.id && q.prompt);
+  return {
+    is_exam: p.is_exam === true,
+    total_marks: num(p.total_marks, EXAM_DEF.total), passing_marks: num(p.passing_marks, EXAM_DEF.pass),
+    entry_fee_gems: num(p.entry_fee_gems, EXAM_DEF.fee), reward_gems: num(p.reward_gems, EXAM_DEF.reward),
+    tf, mcq, open
+  };
+}
+const exView = () => $("deriv-view");
+function exBox(){ return el("div", "box ex-box"); }
+async function examStart(){
+  const my = viewSeq, v = exView(); v.replaceChildren();
+  const wait = exBox(); wait.appendChild(el("p", "", "جاري تحميل الاختبار…")); v.appendChild(wait);
+  let full = null, failed = null;
+  try { full = await loadLesson(currentLesson); } catch (err){ failed = err; }
+  if (my !== viewSeq) return;
+  v.replaceChildren();
+  if (failed){
+    const b = exBox(); b.appendChild(el("p", "", errText(failed)));
+    const r = el("button", "pill outline small", "إعادة المحاولة"); r.type = "button"; r.addEventListener("click", examStart);
+    b.appendChild(r); v.appendChild(b); return;
+  }
+  examIntro(full || {});
+}
+function examStat(num, label){
+  const c = el("div", "ex-stat"); c.append(el("b", "", String(num)), el("small", "", label)); return c;
+}
+function examIntro(full){
+  exState.full = full; exState.busy = false;
+  const v = exView(); v.replaceChildren();
+  const ue = full && full.unit_exam;
+  const t = el("h3", "ex-h", "📌 ورقة تعليمات الاختبار"); v.appendChild(t);
+  viewExplain(v, full || {});
+  const total = ue ? ue.tf.length + ue.mcq.length + ue.open.length : 0;
+  if (!ue || !total){
+    const b = exBox(); b.appendChild(el("p", "", "اختبار نهاية الوحدة غير متاح حالياً. سيتم إشعارك فور جاهزيته.")); v.appendChild(b); return;
+  }
+  const grid = el("div", "ex-grid");
+  grid.append(examStat(ue.total_marks, "الدرجة الكلية"), examStat(ue.passing_marks, "درجة الاجتياز"), examStat(ue.entry_fee_gems + " 💎", "رسوم الدخول"), examStat(ue.reward_gems + " 💎", "مكافأة الاجتياز"));
+  v.appendChild(grid);
+  const bal = SanadGems.balance, lack = (bal != null && bal < ue.entry_fee_gems);
+  const bx = exBox();
+  bx.appendChild(el("p", "", bal == null ? "سيتم التحقق من رصيدك عند بدء الاختبار." : ("رصيدك الحالي: " + bal.toLocaleString("en-US") + " 💎")));
+  if (lack){
+    bx.appendChild(el("p", "ex-warn", "رصيدك غير كافٍ لدخول الاختبار (المطلوب " + ue.entry_fee_gems + " جواهر)."));
+    const b = el("button", "pill gold", "💎 شحن الجواهر"); b.type = "button"; b.addEventListener("click", () => SanadGems.open()); bx.appendChild(b);
+  } else {
+    const b = el("button", "pill gold", "🚀 بدء اختبار نهاية الوحدة"); b.type = "button"; b.addEventListener("click", () => examSolve()); bx.appendChild(b);
+  }
+  v.appendChild(bx);
+}
+function examAnswered(){
+  const ue = exState.full.unit_exam;
+  let n = 0;
+  ue.tf.forEach(q => { if (typeof exState.tf[q.id] === "boolean") n++; });
+  ue.mcq.forEach(q => { if (exState.mcq[q.id]) n++; });
+  ue.open.forEach(q => { if (String(exState.open[q.id] || "").trim().length >= 5) n++; });
+  return n;
+}
+function examSolve(){
+  const ue = exState.full.unit_exam, v = exView(); v.replaceChildren();
+  const total = ue.tf.length + ue.mcq.length + ue.open.length;
+  const head = el("div", "ex-prog"); const cnt = el("span", "", ""); const bar = el("div", "bar"); const fill = document.createElement("i"); bar.appendChild(fill);
+  head.append(el("b", "", "اختبار نهاية الوحدة"), cnt); v.append(head, bar);
+  const sub = el("button", "pill gold", "📤 تسليم الاختبار"); sub.type = "button";
+  const errBox = el("div", "ex-err"); errBox.hidden = true;
+  const upd = () => { const a = examAnswered(); cnt.textContent = a + " / " + total; fill.style.width = (total ? Math.round(a / total * 100) : 0) + "%"; };
+  let qn = 0;
+  const sec = (title) => { const h = el("h3", "ex-h", title); v.appendChild(h); };
+  if (ue.tf.length){
+    sec("الصواب والخطأ (" + ue.tf.reduce((a, q) => a + q.marks, 0) + " درجة)");
+    ue.tf.forEach(q => {
+      const c = el("div", "box ex-q"); qn++;
+      c.append(el("div", "ex-qm", "سؤال " + qn + " · " + q.marks + " درجات"), el("div", "qtext", q.statement));
+      const row = el("div", "ex-tf");
+      const bt = el("button", "ex-btn", "✓ صح"), bf = el("button", "ex-btn", "✗ خطأ"); bt.type = bf.type = "button";
+      const paint = () => { const a = exState.tf[q.id]; bt.classList.toggle("sel", a === true); bf.classList.toggle("sel", a === false); bt.setAttribute("aria-pressed", String(a === true)); bf.setAttribute("aria-pressed", String(a === false)); };
+      bt.addEventListener("click", () => { exState.tf[q.id] = true; paint(); upd(); });
+      bf.addEventListener("click", () => { exState.tf[q.id] = false; paint(); upd(); });
+      paint(); row.append(bt, bf); c.appendChild(row); v.appendChild(c);
+    });
+  }
+  if (ue.mcq.length){
+    sec("الاختيار من متعدد (" + ue.mcq.reduce((a, q) => a + q.marks, 0) + " درجة)");
+    ue.mcq.forEach(q => {
+      const c = el("div", "box ex-q"); qn++;
+      c.append(el("div", "ex-qm", "سؤال " + qn + " · " + q.marks + " درجات"), el("div", "qtext", q.question));
+      const btns = [];
+      q.options.forEach((o, i) => {
+        const b = el("button", "opt"); b.type = "button";
+        b.append(el("span", "ol", "أبجد"[i] || String(i + 1)), el("span", "ot", o));
+        b.addEventListener("click", () => {
+          exState.mcq[q.id] = { selected_index: i, selected_option: o };
+          btns.forEach((x, k) => x.classList.toggle("ex-sel", k === i)); upd();
+        });
+        btns.push(b); c.appendChild(b);
+      });
+      v.appendChild(c);
+    });
+  }
+  if (ue.open.length){
+    sec("المقالي التشخيصي (" + ue.open.reduce((a, q) => a + q.marks, 0) + " درجة)");
+    ue.open.forEach(q => {
+      const c = el("div", "box ex-q"); qn++;
+      c.append(el("div", "ex-qm", "سؤال " + qn + " · " + q.marks + " درجة"), el("div", "qtext", q.prompt));
+      const ta = document.createElement("textarea"); ta.className = "ex-ta"; ta.maxLength = 2000; ta.rows = 6; ta.placeholder = "اكتب إجابتك هنا…"; ta.value = exState.open[q.id] || "";
+      const cc = el("div", "ex-cc", ""), wn = el("div", "ex-warn", ""); wn.hidden = true;
+      const note = () => { const n = ta.value.trim().length; cc.textContent = ta.value.length + " / 2000"; wn.hidden = !(n < 5); wn.textContent = n < 5 ? "⚠️ إجابتك أقل من 5 أحرف ولن تُحتسب." : ""; };
+      ta.addEventListener("input", () => { exState.open[q.id] = ta.value; note(); upd(); });
+      note(); c.append(ta, cc, wn); v.appendChild(c);
+    });
+  }
+  v.append(errBox, sub);
+  upd();
+  sub.addEventListener("click", () => {
+    if (exState.busy) return;
+    const left = total - examAnswered();
+    const msg = "سيتم خصم " + ue.entry_fee_gems + " جواهر من رصيدك عند التسليم، وسيُصحَّح الاختبار آلياً على الخادم، ولا يمكن التراجع بعد التسليم." + (left > 0 ? "\n\nتنبيه: لديك " + left + " سؤالاً بلا إجابة." : "");
+    examConfirm("تأكيد تسليم الاختبار", msg, () => examSubmit(sub, errBox));
+  });
+}
+function examConfirm(title, msg, onOk){
+  const back = el("div", "ex-modal"), box = el("div", "ex-mbox");
+  const p = el("p", "", msg); p.style.whiteSpace = "pre-wrap";
+  const row = el("div", "ex-mrow"), ok = el("button", "pill gold", "نعم، سلّم الآن"), no = el("button", "pill outline", "مراجعة إجاباتي");
+  ok.type = no.type = "button";
+  const close = () => back.remove();
+  ok.addEventListener("click", () => { close(); onOk(); }); no.addEventListener("click", close);
+  back.addEventListener("click", (e) => { if (e.target === back) close(); });
+  row.append(ok, no); box.append(el("h3", "", title), p, row); back.appendChild(box); document.body.appendChild(back);
+}
+function examErrMsg(err){
+  const code = String((err && err.code) || ""), res = (err && err.res) || {};
+  if (code === "INSUFFICIENT_GEMS"){
+    const need = res.required_gems, cur = res.current_gems;
+    return "رصيدك من الجواهر غير كافٍ لدخول الاختبار" + (need != null ? " (المطلوب: " + need + (cur != null ? "، رصيدك الحالي: " + cur : "") + ")" : "") + ". اشحن رصيدك ثم أعد المحاولة.";
+  }
+  if (code === "GRADING_SERVICE_UNAVAILABLE") return "خدمة التصحيح الآلي غير متاحة مؤقتاً. لم تُخصم أي جواهر من رصيدك، وإجاباتك محفوظة هنا — أعد التسليم بعد قليل.";
+  if (code === "EXAM_NOT_AVAILABLE") return "اختبار هذه الوحدة غير متاح حالياً.";
+  if (code === "NOT_REGISTERED") return "حسابك غير مسجّل في المنصة. أكمل التسجيل أولاً ثم أعد المحاولة.";
+  if (/SIGN|INIT_?DATA|HMAC|AUTH|EXPIRED/i.test(code)) return "تعذّر التحقق من هويتك. أغلق المنصة وأعد فتحها من بوت تيليجرام ثم حاول مجدداً.";
+  return errText(err);
+}
+async function examSubmit(sub, errBox){
+  const ue = exState.full.unit_exam, L = currentLesson || {}, C = currentCourse || {};
+  const payload = {
+    lesson_code: String(L.lesson_code || "").trim(),
+    course_code: String(C.course_code || L.course_code || "").trim(),
+    tf_answers: JSON.stringify(ue.tf.filter(q => typeof exState.tf[q.id] === "boolean").map(q => ({ q_id: q.id, answer: exState.tf[q.id] }))),
+    mcq_answers: JSON.stringify(ue.mcq.filter(q => exState.mcq[q.id]).map(q => ({ q_id: q.id, selected_index: exState.mcq[q.id].selected_index, selected_option: exState.mcq[q.id].selected_option }))),
+    open_answers: JSON.stringify(ue.open.map(q => ({ q_id: q.id, text: String(exState.open[q.id] || "").trim() })).filter(a => a.text))
+  };
+  const my = viewSeq, old = sub.textContent;
+  exState.busy = true; sub.disabled = true; sub.textContent = "⏳ جاري التصحيح…"; errBox.hidden = true;
+  try{
+    const res = await api("submit-unit-exam", payload, 60000);
+    if (my !== viewSeq) { exState.busy = false; return; }
+    exState.busy = false;
+    if (res && res.new_gems_balance != null) SanadGems.refresh({ gems_balance: res.new_gems_balance });
+    examResult(res || {});
+  } catch (err){
+    exState.busy = false;
+    if (my !== viewSeq) return;
+    sub.disabled = false; sub.textContent = old;
+    errBox.replaceChildren(el("p", "", examErrMsg(err)));
+    if (err && err.code === "INSUFFICIENT_GEMS"){ const b = el("button", "pill gold", "💎 شحن الجواهر"); b.type = "button"; b.addEventListener("click", () => SanadGems.open()); errBox.appendChild(b); }
+    errBox.hidden = false; errBox.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+}
+const exAns = (v) => (v === true || v === "true") ? "صح" : (v === false || v === "false") ? "خطأ" : String(v == null ? "" : v);
+const exLessonTitle = (code) => {
+  const c = String(code || "").trim(); if (!c) return "";
+  const l = (data && data.lessons || []).find(x => ck(x.lesson_code) === ck(c));
+  return l ? (l.title || l.name || c) : c;
+};
+function exItem(parent, q, text, d, kind){
+  const c = el("div", "box ex-r " + (kind === "open" ? "" : (d.correct ? "ok" : "no")));
+  const mark = kind === "open" ? "📝" : (d.correct ? "✅" : "❌");
+  c.append(el("div", "ex-qm", mark + " " + (q ? q + " · " : "") + (d.earned != null ? d.earned : 0) + " / " + (d.marks != null ? d.marks : "") + " درجة"));
+  if (text) c.appendChild(el("div", "qtext", text));
+  if (kind !== "open" && d.correct_answer != null && d.correct_answer !== "") c.appendChild(el("p", "ex-ca", "الإجابة الصحيحة: " + exAns(d.correct_answer)));
+  if (kind === "open"){
+    if (d.feedback) c.appendChild(el("p", "", "💬 " + d.feedback));
+    if (d.model_answer) c.appendChild(el("p", "ex-ca", "الإجابة النموذجية: " + d.model_answer));
+  } else if (d.explanation) c.appendChild(el("p", "", "💡 " + d.explanation));
+  if (d.target_lesson_code) c.appendChild(el("p", "hint", "المحاضرة المرتبطة: " + exLessonTitle(d.target_lesson_code)));
+  parent.appendChild(c);
+}
+function examResult(res){
+  const ue = exState.full.unit_exam, v = exView(); v.replaceChildren();
+  const earned = res.total_earned != null ? res.total_earned : 0, tm = res.total_marks != null ? res.total_marks : ue.total_marks;
+  const sc = el("div", "box ex-score " + (res.passed ? "ok" : "no"));
+  sc.append(el("div", "ex-big", earned + " / " + tm), el("div", "ex-pct", (res.score_pct != null ? res.score_pct : 0) + "%"), el("b", "", res.passed ? "🎉 اجتزت الاختبار" : "لم تجتز الاختبار هذه المرة"));
+  if (res.message) sc.appendChild(el("p", "", res.message));
+  v.appendChild(sc);
+  const gb = exBox();
+  gb.appendChild(el("p", "", "💎 رسوم الدخول: " + (res.entry_fee_gems != null ? res.entry_fee_gems : ue.entry_fee_gems)));
+  if (res.reward_granted === true) gb.appendChild(el("p", "", "🎁 مكافأة الاجتياز: +" + (res.reward_gems != null ? res.reward_gems : ue.reward_gems) + " 💎"));
+  else if (res.already_rewarded === true) gb.appendChild(el("p", "", "ℹ️ تم استلام المكافأة مسبقاً."));
+  if (res.new_gems_balance != null) gb.appendChild(el("p", "", "رصيدك الحالي: " + Number(res.new_gems_balance).toLocaleString("en-US") + " 💎"));
+  v.appendChild(gb);
+  const weak = arr(res.weak_lessons);
+  if (weak.length){
+    const wb = exBox(); wb.appendChild(el("h3", "ex-h", "📌 دروس يُنصح بمراجعتها"));
+    const ul = el("ul", "ex-ul");
+    weak.forEach(w => { const code = (w && typeof w === "object") ? (w.lesson_code || w.target_lesson_code || w.code || "") : String(w); const ttl = (w && typeof w === "object") ? (w.title || w.lesson_title || w.name || "") : ""; ul.appendChild(el("li", "", ttl || exLessonTitle(code) || String(code))); });
+    wb.appendChild(ul); v.appendChild(wb);
+  }
+  const bd = res.breakdown && typeof res.breakdown === "object" ? res.breakdown : null;
+  if (bd){
+    const byId = (list, k) => { const m = {}; list.forEach(q => { m[q.id] = q; }); return m; };
+    const tfm = byId(ue.tf), mm = byId(ue.mcq), om = byId(ue.open);
+    const part = (title, items, fn) => { if (!arr(items).length) return; v.appendChild(el("h3", "ex-h", title)); arr(items).forEach(fn); };
+    part("مراجعة الصواب والخطأ", bd.true_false, d => exItem(v, d.id, tfm[d.id] && tfm[d.id].statement, d, "tf"));
+    part("مراجعة الاختيار من متعدد", bd.mcq, d => exItem(v, d.id, mm[d.id] && mm[d.id].question, d, "mcq"));
+    part("مراجعة المقالي التشخيصي", bd.open, d => exItem(v, d.id, om[d.id] && om[d.id].prompt, d, "open"));
+  }
+  const row = el("div", "ex-mrow"), rt = el("button", "pill gold", "🔁 إعادة المحاولة (" + ue.entry_fee_gems + " جواهر)"), bk = el("button", "pill outline", "→ العودة للمقرر");
+  rt.type = bk.type = "button";
+  rt.addEventListener("click", () => { const full = exState.full; examReset(); examIntro(full); window.scrollTo({ top: 0, behavior: "smooth" }); });
+  bk.addEventListener("click", () => go("course"));
+  row.append(rt, bk); v.appendChild(row);
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
 const pending = (v) => { const b = el("div", "box"); b.appendChild(el("p", "", "هذا المحتوى قيد التجهيز من الطاقم الأكاديمي.")); v.appendChild(b); };
 
 /* الوسائط الإثرائية: الفيديو التلخيصي (Video_URL) والبودكاست الصوتي (Audio_URL) */
@@ -3424,6 +3714,7 @@ const SanadStore = (function(){
   'use strict';
   if (window.SanadGovernanceUI) return;
   var EP = 'https://sanad-talalhmyry.app.n8n.cloud/webhook/sanad-v1-governance';
+  var SEP = 'https://sanad-talalhmyry.app.n8n.cloud/webhook/sanad-v1-api', examCache = {};
   var cfg = {}, me = null, bar = null, ov = null, stack = [], backHooked = false, wasVisible = false, dock = null, dockKey = null;
   var st = { tab: null, dash: null, sel: {}, filter: 'ALL', queue: null, open: null, dtab: 0, atype: 'DOCTOR_ABSENCE', loading: false };
 
@@ -3796,10 +4087,17 @@ const SanadStore = (function(){
       go.disabled = true; ta.addEventListener('input', function () { var n = ta.value.trim().length; cnt.textContent = n + ' / 10'; go.disabled = n < 10; }); add(s, cnt, go);
     });
   }
-  var LBL = { Detailed_Article_HTML: 'الشرح الأكاديمي المفصّل', Mindmap_Text: 'الخريطة الذهنية', Flashcards_JSON: 'البطاقات التعليمية', Quiz_Data_JSON: 'الاختبار التدريبي', Audio_URL: '🎧 البودكاست الصوتي', Podcast_Script_JSON: 'سيناريو البودكاست', Podcast_URL: '🎧 البودكاست الصوتي', Video_URL: 'الفيديو' };
+  var LBL = { __EXAM_QA__: '📝 الأسئلة والإجابات النموذجية (10 أسئلة)', Detailed_Article_HTML: 'الشرح الأكاديمي المفصّل', Mindmap_Text: 'الخريطة الذهنية', Flashcards_JSON: 'البطاقات التعليمية', Quiz_Data_JSON: 'الاختبار التدريبي', Audio_URL: '🎧 البودكاست الصوتي', Podcast_Script_JSON: 'سيناريو البودكاست', Podcast_URL: '🎧 البودكاست الصوتي', Video_URL: 'الفيديو' };
   var WARN = { Detailed_Article_HTML: '⚠️ الشرح الأكاديمي المفصّل فارغ حالياً — لا يُنصح بالاعتماد قبل إصلاحه', Audio_URL: '⚠️ ملف البودكاست الصوتي الفعلي لم يُولَّد بعد', Podcast_URL: '⚠️ ملف البودكاست الصوتي الفعلي لم يُولَّد بعد' };
-  function dName(d) { return LBL[d.key] || d.label_ar || d.key; }
+  function dName(d) { return d.exam_label || LBL[d.key] || d.label_ar || d.key; }
+  function isExam(i) { return /-EXAM$/i.test(String((i && i.lesson_code) || '').trim()); }
   function visDs(i) {
+    if (isExam(i)) {
+      var art = null; (i.derivatives || []).forEach(function (d) { if (d.key === 'Detailed_Article_HTML') art = d; });
+      var a = art ? Object.assign({}, art) : { key: 'Detailed_Article_HTML', status: 'EMPTY', content: '' };
+      a.exam_label = '📌 ورقة تعليمات الاختبار';
+      return [a, { key: '__EXAM_QA__', status: 'READY', content: '', exam_label: '📝 الأسئلة والإجابات النموذجية (10 أسئلة)' }];
+    }
     var l = (i.derivatives || []).filter(function (d) { return d.key !== 'Video_URL' || (d.status === 'READY' && !isEmpty(d.content)); });
     var a = null, p = null; l.forEach(function (d) { if (d.key === 'Audio_URL') a = d; else if (d.key === 'Podcast_URL') p = d; });
     function ok(d) { return !!d && d.status === 'READY' && !isEmpty(d.content); }
@@ -3908,8 +4206,71 @@ const SanadStore = (function(){
     }
     roots.forEach(function (n) { ul.appendChild(build(n, 0)); }); return add(wrap, tools, ul);
   }
+  /* ---------- معاينة اختبار نهاية الوحدة (المرحلة 4) ---------- */
+  function initD() { return cfg.getInitData ? cfg.getInitData() : ((window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || ''); }
+  function examFetch(i) {
+    var p = new URLSearchParams(); p.set('action', 'get-lesson'); p.set('initData', initD()); p.set('lesson_code', i.lesson_code); p.set('course_code', i.course_code || '');
+    return fetch(SEP, { method: 'POST', body: p, cache: 'no-store' }).then(function (r) { return r.text(); }).then(function (t) {
+      var r = null; try { r = t ? JSON.parse(t) : null; } catch (e) { }
+      if (!r || typeof r !== 'object' || r.ok === false) throw new Error((r && (r.message_ar || r.message)) || 'رد غير مفهوم من الخادم');
+      return { pkg: asData(r.Unit_Exam_Package_JSON) };
+    });
+  }
+  function ansAr(v) { return (v === true || v === 'true') ? 'صح' : (v === false || v === 'false') ? 'خطأ' : stripSp(v); }
+  function marksSum(a) { var n = 0; (a || []).forEach(function (q) { var m = Number(q && q.marks); if (isFinite(m)) n += m; }); return n; }
+  function meta(q) { return h('p', 'sg-muted sg-code', (q.id !== undefined ? 'id: ' + q.id + ' · ' : '') + (q.marks !== undefined ? q.marks + ' درجات' : '') + (q.target_lesson_code ? ' · المحاضرة: ' + q.target_lesson_code : '')); }
+  function examQA() {
+    var i = st.open, key = (i.course_code || '') + '|' + i.lesson_code, w = h('div'), body = h('div');
+    w.appendChild(body);
+    if (examCache[key]) { examRender(body, examCache[key]); return w; }
+    add(body, h('div', 'sg-spin', 'جارٍ تحميل أسئلة الاختبار…'));
+    examFetch(i).then(function (r) { examCache[key] = r; if (body.isConnected) { clear(body); examRender(body, r); } }, function (e) {
+      if (!body.isConnected) return; clear(body);
+      add(body, h('div', 'sg-note', 'تعذّر تحميل أسئلة الاختبار: ' + ((e && e.message) || 'خطأ غير معروف')));
+      add(body, btn('🔄 إعادة المحاولة', 'sg-wide', function () { renderRoom(); }));
+    });
+    return w;
+  }
+  function examRender(body, r) {
+    var p = r && r.pkg, tf = [], mc = [], op = [];
+    if (p && typeof p === 'object') { tf = Array.isArray(p.true_false_questions) ? p.true_false_questions : []; mc = Array.isArray(p.mcq_questions) ? p.mcq_questions : []; op = Array.isArray(p.open_diagnostic_questions) ? p.open_diagnostic_questions : []; }
+    var au = h('div', 'sg-card'), sum = marksSum(tf) + marksSum(mc) + marksSum(op);
+    add(au, h('h3', null, '🧮 بطاقة التدقيق'));
+    if (!p || typeof p !== 'object' || (!tf.length && !mc.length && !op.length)) {
+      add(au, h('div', 'sg-note', '⚠️ حزمة الاختبار فارغة أو تعذّر تحليلها — لا تعتمد هذا الاختبار قبل إصلاحها.')); return add(body, au);
+    }
+    var row = h('div', 'sg-row');
+    add(row, h('span', 'sg-badge', 'الدرجة الكلية: ' + (p.total_marks === undefined ? '—' : p.total_marks)), h('span', 'sg-badge', 'الاجتياز: ' + (p.passing_marks === undefined ? '—' : p.passing_marks)), h('span', 'sg-badge', 'رسوم الدخول: ' + (p.entry_fee_gems === undefined ? '—' : p.entry_fee_gems) + ' 💎'), h('span', 'sg-badge', 'المكافأة: ' + (p.reward_gems === undefined ? '—' : p.reward_gems) + ' 💎'));
+    add(au, row);
+    var okCnt = tf.length === 4 && mc.length === 4 && op.length === 2, okSum = sum === 100 && Number(p.total_marks) === 100;
+    add(au, h('span', 'sg-badge ' + (okCnt ? 'sg-em' : 'sg-amber'), 'العدّاد: ' + tf.length + '/' + mc.length + '/' + op.length + ' (المطلوب 4/4/2)'), h('span', 'sg-badge ' + (okSum ? 'sg-em' : 'sg-amber'), 'مجموع الدرجات: ' + sum));
+    if (!okCnt) add(au, h('div', 'sg-note', '⚠️ اختلال في توزيع الأسئلة: المطلوب 4 صواب/خطأ + 4 اختيار من متعدد + 2 مقالي.'));
+    if (!okSum) add(au, h('div', 'sg-note', '⚠️ اختلال في الدرجات: يجب أن يكون المجموع والدرجة الكلية 100.'));
+    add(body, au);
+    add(body, h('h3', null, '✓✗ الصواب والخطأ'));
+    tf.forEach(function (q, n) {
+      var c = h('div', 'sg-card'); add(c, h('h3', null, (n + 1) + '. ' + stripSp(q.statement)), meta(q), h('p', 'sg-ok', '✓ الإجابة الصحيحة: ' + ansAr(q.correct_answer)));
+      if (q.explanation) add(c, h('p', 'sg-muted', '💡 الشرح: ' + stripSp(q.explanation))); add(body, c);
+    });
+    add(body, h('h3', null, '🔘 الاختيار من متعدد'));
+    mc.forEach(function (q, n) {
+      var c = h('div', 'sg-card'), ops = Array.isArray(q.options) ? q.options : [], ci = correctIdx(q, ops);
+      add(c, h('h3', null, (n + 1) + '. ' + stripSp(q.question)), meta(q));
+      ops.forEach(function (o, ix) { var ok = ix === ci; add(c, h('p', ok ? 'sg-ok' : null, (ok ? '✓ ' : '○ ') + stripSp(optText(o)))); });
+      if (q.explanation) add(c, h('p', 'sg-muted', '💡 الشرح: ' + stripSp(q.explanation))); add(body, c);
+    });
+    add(body, h('h3', null, '✍️ المقالي التشخيصي'));
+    op.forEach(function (q, n) {
+      var c = h('div', 'sg-card'); add(c, h('h3', null, (n + 1) + '. ' + stripSp(q.question_prompt)), meta(q));
+      if (q.model_answer) add(c, h('p', 'sg-ok', '✓ الإجابة النموذجية: ' + stripSp(q.model_answer)));
+      if (q.key_criteria) add(c, h('p', 'sg-muted', '📋 معايير التصحيح: ' + stripSp(Array.isArray(q.key_criteria) ? q.key_criteria.join('، ') : (typeof q.key_criteria === 'object' ? JSON.stringify(q.key_criteria) : q.key_criteria))));
+      if (q.weakness_diagnosis) add(c, h('p', 'sg-muted', '🩺 تشخيص الضعف: ' + stripSp(typeof q.weakness_diagnosis === 'object' ? JSON.stringify(q.weakness_diagnosis) : q.weakness_diagnosis))); add(body, c);
+    });
+    return body;
+  }
   function derivative(d) {
     var w = h('div', 'sg-card'), c = d.content, key = d.key;
+    if (key === '__EXAM_QA__') return examQA();
     if (d.status !== 'READY' || isEmpty(c)) return add(w, WARN[key] ? h('div', 'sg-note', WARN[key]) : h('p', 'sg-muted', 'لم يُرفع هذا المشتق بعد.'));
     if (key === 'Detailed_Article_HTML') {
       var r = h('div', 'sg-rich'); r.appendChild(clean(c));
