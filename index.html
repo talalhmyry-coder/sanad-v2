@@ -3709,14 +3709,103 @@ const SanadStore = (function(){
 })();
 </script>
 <script id="sanad-governance-js">
-/* SANAD Governance UI — وحدة الحوكمة والسفراء (المرحلة 3A). كائن عام وحيد: window.SanadGovernanceUI */
+/* SANAD Governance UI — وحدة الحوكمة والسفراء (المرحلة 5: صلاحيات القيادة المتدرجة وبوابة التفعيل الموحدة). كائن عام وحيد: window.SanadGovernanceUI */
 (function () {
   'use strict';
   if (window.SanadGovernanceUI) return;
   var EP = 'https://sanad-talalhmyry.app.n8n.cloud/webhook/sanad-v1-governance';
   var SEP = 'https://sanad-talalhmyry.app.n8n.cloud/webhook/sanad-v1-api', examCache = {};
+  var PLEDGE_AMB = 'أُقرّ بالتزامي بـ «ميثاق الأمانة العلمية والسرية».';
+  var PLEDGE_EXEC = 'أُقرّ بالتزامي التام بصون أسرار منصة سَنَد وبياناتها الداخلية، وأداء مهامي الإدارية بجدّية ونزاهة وأمانة أكاديمية، والعمل بما يخدم مصلحة الطالب ويرتقي بجودة المنصة.';
+  var EXEC_PERMS = [
+    ['can_trigger_maestro', '🚀 إطلاق المايسترو وإنتاج المحاضرات'],
+    ['can_review_qa', '👁️ المعاينة والمراجعة'],
+    ['can_approve_publish', '✅ الاعتماد والنشر'],
+    ['can_view_radar', '📡 رادار الحوكمة (SLA)'],
+    ['can_manage_ambassadors', '👥 تعيين السفراء وإصدار الأكواد'],
+    ['can_revoke_ambassadors', '⏸️ تعليق وإلغاء السفراء']
+  ];
   var cfg = {}, me = null, bar = null, ov = null, stack = [], backHooked = false, wasVisible = false, dock = null, dockKey = null;
-  var st = { tab: null, dash: null, sel: {}, filter: 'ALL', queue: null, open: null, dtab: 0, atype: 'DOCTOR_ABSENCE', loading: false };
+  var st = { tab: null, dash: null, sel: {}, filter: 'ALL', queue: null, open: null, dtab: 0, atype: 'DOCTOR_ABSENCE', loading: false, lead: null, team: undefined };
+
+  /* ---------- الأدوار والصلاحيات الموحدة ---------- */
+  function normRole(r) {
+    var x = String(r || '').trim().toUpperCase();
+    if (x === 'CHAIRMAN' || x === 'ADMIN') return 'ADMIN';
+    if (x === 'DIRECTOR' || x === 'MANAGER') return 'DIRECTOR';
+    if (x === 'DEPUTY_DIRECTOR' || x === 'DEPUTY') return 'DEPUTY_DIRECTOR';
+    return x;
+  }
+  function isChairman() { return !!me && (me.is_chairman === true || normRole(me.role) === 'ADMIN'); }
+  function isLeadership() {
+    if (!me) return false;
+    var r = normRole(me.role);
+    return r === 'ADMIN' || r === 'DIRECTOR' || r === 'DEPUTY_DIRECTOR';
+  }
+  function permObj(src) {
+    var p = (src && src.permissions && typeof src.permissions === 'object' && !Array.isArray(src.permissions)) ? src.permissions : {};
+    var arr = (src && Array.isArray(src.permissions)) ? src.permissions : [];
+    function flag(k, legacy) {
+      if (p[k] !== undefined) return p[k] === true || String(p[k]).toUpperCase() === 'TRUE';
+      if (src && src[k] !== undefined) return src[k] === true || String(src[k]).toUpperCase() === 'TRUE';
+      if (legacy && arr.indexOf(legacy) > -1) return true;
+      return false;
+    }
+    return {
+      can_trigger_maestro: flag('can_trigger_maestro', 'maestro_produce'),
+      can_review_qa: flag('can_review_qa', 'qa'),
+      can_approve_publish: flag('can_approve_publish', 'approve_publish'),
+      can_view_radar: flag('can_view_radar', 'radar'),
+      can_manage_ambassadors: flag('can_manage_ambassadors', 'ambassadors_manage'),
+      can_revoke_ambassadors: flag('can_revoke_ambassadors', 'ambassadors_revoke')
+    };
+  }
+  function can(key) {
+    if (!me) return false;
+    if (isChairman()) return true;
+    var r = normRole(me.role);
+    if (r === 'DIRECTOR' || r === 'DEPUTY_DIRECTOR') {
+      if (me.status && me.status !== 'ACTIVE') return false;
+      var p = permObj(me);
+      if (key === 'maestro') return p.can_trigger_maestro;
+      if (key === 'qa') return p.can_review_qa;
+      if (key === 'approve') return p.can_approve_publish;
+      if (key === 'qa_tab') return p.can_review_qa || p.can_approve_publish;
+      if (key === 'radar') return p.can_view_radar;
+      if (key === 'manage_amb') return p.can_manage_ambassadors;
+      if (key === 'revoke_amb') return p.can_revoke_ambassadors;
+      if (key === 'seats_tab') return p.can_manage_ambassadors || p.can_revoke_ambassadors;
+      return !!p[key];
+    }
+    if (r === 'AMBASSADOR') {
+      if (me.status !== 'ACTIVE') return false;
+      if (key === 'qa' || key === 'approve' || key === 'qa_tab') return !!me.can_review_qa;
+      if (key === 'alerts') return !!me.can_send_alerts;
+      return false;
+    }
+    return false;
+  }
+  function roleLabel(r) {
+    var x = normRole(r);
+    if (x === 'ADMIN') return 'رئيس مجلس الإدارة';
+    if (x === 'DIRECTOR') return 'المدير';
+    if (x === 'DEPUTY_DIRECTOR') return 'نائب المدير';
+    if (x === 'AMBASSADOR') return 'سفير سَنَد';
+    return r || '';
+  }
+  function roomTitle() {
+    var x = me ? normRole(me.role) : '';
+    if (x === 'ADMIN') return '🏛️ غرفة القيادة المركزية';
+    if (x === 'DIRECTOR') return '🏛️ غرفة القيادة — المدير';
+    if (x === 'DEPUTY_DIRECTOR') return '🏛️ غرفة القيادة — نائب المدير';
+    if (x === 'AMBASSADOR') return '🛡️ غرفة سفير سَنَد';
+    return '🛡️ غرفة سَنَد';
+  }
+  function activePermLabels(src) {
+    var p = permObj(src), out = [];
+    EXEC_PERMS.forEach(function (x) { if (p[x[0]]) out.push(x[1]); });
+    return out;
+  }
 
   /* ---------- أدوات ---------- */
   function h(t, c, x, p) {
@@ -3726,7 +3815,7 @@ const SanadStore = (function(){
   }
   function add(p) { for (var i = 1; i < arguments.length; i++) if (arguments[i]) p.appendChild(arguments[i]); return p; }
   function clear(e) { while (e.firstChild) e.removeChild(e.firstChild); return e; }
-  function num(x) { var s = h('span', 'sg-num', x); return s; }
+  function num(x) { return h('span', 'sg-num', x); }
   var OKT = { B: 1, I: 1, U: 1, BR: 1, P: 1, UL: 1, OL: 1, LI: 1, H1: 1, H2: 1, H3: 1, H4: 1, H5: 1, H6: 1, BLOCKQUOTE: 1, TABLE: 1, THEAD: 1, TBODY: 1, TR: 1, TH: 1, TD: 1 };
   function clean(html) {
     var d = new DOMParser().parseFromString('<body>' + String(html || ''), 'text/html'), out = document.createDocumentFragment();
@@ -3754,7 +3843,7 @@ const SanadStore = (function(){
     fallback();
     function fallback() { var a = h('textarea', null, txt); a.style.cssText = 'position:fixed;opacity:0'; document.body.appendChild(a); a.select(); try { document.execCommand('copy'); done(); } catch (e) { toast('تعذّر النسخ', true); } a.remove(); }
   }
-  function busy(btn, fn) { if (btn.disabled) return; btn.disabled = true; Promise.resolve(fn()).then(function () { btn.disabled = false; }, function () { btn.disabled = false; }); }
+  function busy(btnEl, fn) { if (btnEl.disabled) return; btnEl.disabled = true; Promise.resolve(fn()).then(function () { btnEl.disabled = false; }, function () { btnEl.disabled = false; }); }
   function btn(label, cls, fn) { var b = h('button', 'sg-btn ' + (cls || ''), label, { type: 'button' }); b.addEventListener('click', function () { busy(b, function () { return fn(b); }); }); return b; }
   function chips(parent, opts, sel, pick) {
     var w = h('div', 'sg-chips');
@@ -3802,15 +3891,21 @@ const SanadStore = (function(){
     return api('auth-role', {}).then(function (r) {
       me = (r && r.ok && r.authorized) ? r : null; clear(bar);
       if (!me) { bar.style.display = 'none'; return me; }
-      var admin = me.role === 'ADMIN', c = me.counters || {};
-      bar.className = 'sg-bar' + (admin ? '' : ' sg-amb'); bar.style.display = 'flex';
-      add(bar, h('div', 'sg-bar-t', admin ? '🏛️ بوابة إدارة وخدمات سَنَد — غرفة القيادة المركزية' : '🛡️ بوابة إدارة وخدمات سَنَد — غرفة السفير (' + me.seat_code + ')'));
+      var lead = isLeadership(), c = me.counters || {};
+      bar.className = 'sg-bar' + (lead ? '' : ' sg-amb'); bar.style.display = 'flex';
+      add(bar, h('div', 'sg-bar-t', lead ? '🏛️ بوابة إدارة وخدمات سَنَد — ' + roomTitle().replace(/^🏛️\s*/, '') : '🛡️ بوابة إدارة وخدمات سَنَد — غرفة السفير (' + me.seat_code + ')'));
       var wrap = h('div', 'sg-row');
-      if (admin) {
-        var b1 = h('span', 'sg-badge', 'محاضرات: ' + (c.pending_lectures || 0), { role: 'button' }), b2 = h('span', 'sg-badge sg-red', 'تأهيل: ' + (c.qualification_requests || 0), { role: 'button' });
-        b1.addEventListener('click', function (e) { e.stopPropagation(); openRoom('qa'); });
-        b2.addEventListener('click', function (e) { e.stopPropagation(); openRoom('seats'); });
-        add(wrap, b1, b2);
+      if (lead) {
+        if (can('qa_tab')) {
+          var b1 = h('span', 'sg-badge', 'محاضرات: ' + (c.pending_lectures || 0), { role: 'button' });
+          b1.addEventListener('click', function (e) { e.stopPropagation(); openRoom('qa'); });
+          wrap.appendChild(b1);
+        }
+        if (can('seats_tab')) {
+          var b2 = h('span', 'sg-badge sg-red', 'تأهيل: ' + (c.qualification_requests || 0), { role: 'button' });
+          b2.addEventListener('click', function (e) { e.stopPropagation(); openRoom('seats'); });
+          wrap.appendChild(b2);
+        }
       }
       else if (me.status === 'PENDING_QUALIFICATION') add(wrap, h('span', 'sg-badge sg-amber', 'بانتظار التأهيل'));
       else if (me.can_review_qa) add(wrap, h('span', 'sg-badge sg-em', 'معلّقة: ' + (c.pending_lectures || 0)));
@@ -3821,25 +3916,38 @@ const SanadStore = (function(){
   /* ---------- الغرفة ---------- */
   function openRoom(initialTab) {
     if (!me || ov) return;
-    var admin = me.role === 'ADMIN', want = typeof initialTab === 'string' ? initialTab : null;
-    ov = h('div', 'sg-overlay' + (admin ? '' : ' sg-amb'), null, { dir: 'rtl' });
+    var want = typeof initialTab === 'string' ? initialTab : null;
+    ov = h('div', 'sg-overlay' + (isLeadership() ? '' : ' sg-amb'), null, { dir: 'rtl' });
     document.body.appendChild(ov); hookBack(true);
-    st = { tab: null, dash: null, sel: {}, filter: 'ALL', queue: null, open: null, dtab: 0, atype: 'DOCTOR_ABSENCE', loading: false };
-    if (admin) { st.tab = ['maestro', 'qa', 'radar', 'seats'].indexOf(want) > -1 ? want : 'maestro'; loadDash(); if (st.tab === 'qa') loadQueue(); }
-    else if (me.status === 'PENDING_QUALIFICATION') { if (me.can_review_qa) loadQueue(); }
-    else { st.tab = me.can_review_qa ? 'qa' : 'alerts'; if (me.can_review_qa) loadQueue(); }
+    st = { tab: null, dash: null, sel: {}, filter: 'ALL', queue: null, open: null, dtab: 0, atype: 'DOCTOR_ABSENCE', loading: false, lead: null, team: undefined };
+    if (isLeadership()) {
+      var keys = tabsFor().map(function (t) { return t[0]; });
+      st.tab = keys.indexOf(want) > -1 ? want : (keys[0] || null);
+      if (can('maestro') || can('radar') || can('seats_tab') || isChairman()) loadDash();
+      if (can('qa_tab')) loadQueue();
+    } else if (me.status === 'PENDING_QUALIFICATION') {
+      if (me.can_review_qa) loadQueue();
+    } else {
+      st.tab = me.can_review_qa ? 'qa' : 'alerts';
+      if (me.can_review_qa) loadQueue();
+    }
     renderRoom();
   }
   function closeRoom() { while (stack.length) stack[stack.length - 1].close(); destroyDock(); if (ov) { ov.remove(); ov = null; } hookBack(false); refresh(); }
   function tabsFor() {
-    if (me.role === 'ADMIN') {
-      var qn = (st.queue && st.queue.ok && st.queue.items) ? st.queue.items.length : ((me.counters || {}).pending_lectures || 0);
-      return [['maestro', '🚀 المايسترو والإنتاج'], ['qa', '👁️ المعاينة والمراجعة' + (qn ? ' (' + qn + ')' : '')], ['radar', '📡 رادار الحوكمة (SLA)'], ['seats', '👥 السفراء والمقاعد']];
+    if (isLeadership()) {
+      var qn = (st.queue && st.queue.ok && st.queue.items) ? st.queue.items.length : ((me.counters || {}).pending_lectures || 0), t = [];
+      if (can('maestro')) t.push(['maestro', '🚀 المايسترو والإنتاج']);
+      if (can('qa_tab')) t.push(['qa', '👁️ المعاينة والمراجعة' + (qn ? ' (' + qn + ')' : '')]);
+      if (can('radar')) t.push(['radar', '📡 رادار الحوكمة (SLA)']);
+      if (can('seats_tab')) t.push(['seats', '👥 السفراء والمقاعد']);
+      if (isChairman()) t.push(['leadership', '⚖️ القيادة والتفويض']);
+      return t;
     }
     if (me.status !== 'ACTIVE') return [];
-    var t = []; if (me.can_review_qa) t.push(['qa', '📋 غرفة المراجعة (QA Gate)']); if (me.can_send_alerts) t.push(['alerts', '📢 إشعارات الشعبة']); return t;
+    var a = []; if (me.can_review_qa) a.push(['qa', '📋 غرفة المراجعة (QA Gate)']); if (me.can_send_alerts) a.push(['alerts', '📢 إشعارات الشعبة']); return a;
   }
-  /* شريط البودكاست المُثبّت: عنصر <audio> واحد لكل محاضرة خارج محتوى التبويبات، لا يُعاد رسمه عند renderRoom */
+  /* شريط البودكاست المُثبّت: عنصر <audio> واحد لكل محاضرة خارج محتوى التبويبات */
   function directAudioUrl(i) {
     var u = '';
     visDs(i).forEach(function (d) {
@@ -3863,23 +3971,45 @@ const SanadStore = (function(){
     add(dock, h('span', null, '🎧 البودكاست'), h('audio', null, null, { controls: 'controls', preload: 'metadata', src: u }));
     dockKey = key; ov.appendChild(dock);
   }
+  function myPermsBanner() {
+    var c = h('div', 'sg-card'), row = h('div', 'sg-row');
+    c.style.borderColor = 'var(--sg-gold)';
+    c.appendChild(h('h3', null, '🛡️ صلاحياتي الحالية (' + roleLabel(me.role) + (me.seat_code ? ' · ' + me.seat_code : '') + ')'));
+    var labs = activePermLabels(me);
+    if (labs.length) labs.forEach(function (l) { row.appendChild(h('span', 'sg-badge sg-em', l)); });
+    else row.appendChild(h('span', 'sg-badge sg-mute', 'لم تُفوَّض صلاحيات حالياً'));
+    c.appendChild(row);
+    return c;
+  }
   function renderRoom() {
     if (!ov) return;
     Array.prototype.slice.call(ov.children).forEach(function (c) { if (c !== dock) ov.removeChild(c); });
     syncDock();
     var top = h('div', 'sg-top');
-    add(top, h('h2', null, me.role === 'ADMIN' ? '🏛️ غرفة القيادة المركزية' : '🛡️ غرفة سفير سَنَد'), btn(st.open ? '→ رجوع للقائمة' : '→ رجوع للمنصة', '', function () { if (st.open) { st.open = null; renderRoom(); } else closeRoom(); }));
+    add(top, h('h2', null, roomTitle()), btn(st.open ? '→ رجوع للقائمة' : '→ رجوع للمنصة', '', function () { if (st.open) { st.open = null; renderRoom(); } else closeRoom(); }));
     ov.appendChild(top);
     var tabs = tabsFor();
     if (tabs.length && !st.open) {
-      var nav = h('div', 'sg-tabs'); tabs.forEach(function (t) { var b = h('button', 'sg-tab' + (st.tab === t[0] ? ' sg-on' : ''), t[1], { type: 'button' }); b.addEventListener('click', function () { st.tab = t[0]; if (t[0] === 'qa' && !st.queue) loadQueue(); renderRoom(); }); nav.appendChild(b); }); ov.appendChild(nav);
+      var nav = h('div', 'sg-tabs');
+      tabs.forEach(function (t) { var b = h('button', 'sg-tab' + (st.tab === t[0] ? ' sg-on' : ''), t[1], { type: 'button' }); b.addEventListener('click', function () { st.tab = t[0]; if (t[0] === 'qa' && !st.queue) loadQueue(); renderRoom(); }); nav.appendChild(b); });
+      ov.appendChild(nav);
     }
     var body = h('div', 'sg-body'); ov.appendChild(body);
-    if (me.role === 'ADMIN') { if (st.open) return detail(body); if (st.tab !== 'qa' && !st.dash) return add(body, h('div', 'sg-spin', 'جارٍ التحميل…')); ({ maestro: tabMaestro, qa: qaList, radar: tabRadar, seats: tabSeats })[st.tab](body); }
-    else ambRoom(body);
+    if (isLeadership()) {
+      if (st.open) return detail(body);
+      if (!isChairman()) body.appendChild(myPermsBanner());
+      if (!tabs.length) return calm(body, 'لا توجد صلاحيات مفعّلة حالياً', 'لم تُفوَّض لهذا الحساب صلاحيات تشغيلية بعد. تواصل مع رئيس مجلس الإدارة.');
+      var keys = tabs.map(function (t) { return t[0]; });
+      if (keys.indexOf(st.tab) < 0) st.tab = keys[0] || null;
+      if (['maestro', 'radar', 'seats'].indexOf(st.tab) > -1 && !st.dash) return add(body, h('div', 'sg-spin', 'جارٍ التحميل…'));
+      var map = { maestro: tabMaestro, qa: qaList, radar: tabRadar, seats: tabSeats, leadership: tabLeadership };
+      if (map[st.tab]) map[st.tab](body);
+      return;
+    }
+    ambRoom(body);
   }
 
-  /* ---------- ADMIN: تحميل ---------- */
+  /* ---------- القيادة: تحميل ---------- */
   function loadDash(course) {
     return api('admin-get-dashboard', course ? { course_code: course } : (st.sel.c ? { course_code: st.sel.c } : {})).then(function (r) {
       if (!r.ok) { toast(errMsg(r), true); return; }
@@ -3888,13 +4018,12 @@ const SanadStore = (function(){
   }
   function sel(a, k) { return a.filter(function (x) { return x[k[0]] === k[1]; })[0]; }
 
-  /* ---------- ADMIN: المايسترو ---------- */
+  /* ---------- المايسترو ---------- */
   var PROGS = [['ACC', 'المحاسبة'], ['MGT', 'إدارة الأعمال'], ['INT', 'إدارة الأعمال الدولية']], LVLS = [['L1', 'المستوى الأول'], ['L2', 'المستوى الثاني'], ['L3', 'المستوى الثالث'], ['L4', 'المستوى الرابع']], TERMS = [['T1', 'الفصل الدراسي الأول'], ['T2', 'الفصل الدراسي الثاني']];
   function termCourses(p, l, t) {
     var P = sel(st.dash.courses_tree || [], ['program_code', p]), L = P && sel(P.levels || [], ['level_code', l]), T = L && sel(L.terms || [], ['term_code', t]);
     return (T && T.courses) || [];
   }
-  function resetCourse() { st.sel.c = null; if (st.dash) st.dash.course_card = null; }
   function step(body, key, label) { var d = h('div', 'sg-step', null, { 'data-step': key }); d.appendChild(h('span', 'sg-label', label)); body.appendChild(d); return d; }
   function tabMaestro(body) {
     var s = st.sel;
@@ -3937,6 +4066,7 @@ const SanadStore = (function(){
     c4.appendChild(d); add(body, c1, c2, c3, c4);
   }
   function trigger(course, target, mode) {
+    if (!can('maestro')) { toast('لا تملك صلاحية إطلاق المايسترو', true); return Promise.resolve(); }
     return api('admin-trigger-maestro', { course_code: course, target_lecture: target, mode: mode }).then(function (r) {
       if (!r.ok) return toast(errMsg(r), true);
       sheet('✅ أُطلق المايسترو', function (s, sh) { add(s, h('p', 'sg-muted', 'رقم الأمر:'), h('div', 'sg-bigcode sg-num', r.command_id), h('p', 'sg-muted', 'المحاضرة: ' + r.target_lecture), btn('حسناً', 'sg-em sg-wide', function () { sh.close(); })); });
@@ -3944,7 +4074,7 @@ const SanadStore = (function(){
     });
   }
 
-  /* ---------- ADMIN: الرادار ---------- */
+  /* ---------- الرادار ---------- */
   function courseScope(code) {
     var out = []; (st.dash.courses_tree || []).forEach(function (p) { (p.levels || []).forEach(function (l) { (l.terms || []).forEach(function (t) { (t.courses || []).forEach(function (c) { if (c.course_code === code) out.push({ p: p.program_code, l: l.level_code }); }); }); }); }); return out;
   }
@@ -3966,14 +4096,15 @@ const SanadStore = (function(){
       if (i.last_return_note) { var n = h('div', 'sg-note'); add(n, h('div', null, i.last_return_note), h('div', 'sg-muted sg-num', fmt(i.last_return_at))); c.appendChild(n); }
       var rid = i.locked_by_reviewer_id || i.assigned_reviewer_id, row = h('div', 'sg-row'), rb = btn('🔔 تذكير', 'sg-flex', function () { return manage({ sub_action: 'remind_reviewer', reviewer_id: rid, lecture_code: i.target_lecture }, 'تم إرسال التذكير'); });
       if (!rid) { rb.disabled = true; rb.title = 'أسند المحاضرة لمراجع أولاً'; }
-      add(row, rb,
-        btn('🔄 تحويل لمراجع', 'sg-flex', function () { reassignSheet(i); }),
-        btn('✅ اعتماد مباشر', 'sg-flex', function () {
+      add(row, rb, btn('🔄 تحويل لمراجع', 'sg-flex', function () { reassignSheet(i); }));
+      if (can('approve')) {
+        row.appendChild(btn('✅ اعتماد مباشر', 'sg-flex', function () {
           confirmBox('⚠️ اعتماد مباشر دون معاينة', '⚠️ يُنصح بمعاينة المحاضرة ومشتقاتها أولاً عبر زر «معاينة المحاضرة ومشتقاتها قبل القرار».\nالاعتماد المباشر سينشر «' + (i.lecture_title || i.target_lecture) + '» فوراً للطلاب دون مراجعة سفير. هل أنت متأكد؟', 'نعم، اعتمد وانشر', function () {
             return manage({ sub_action: 'direct_approve', lesson_code: i.target_lecture, course_code: i.course_code }, 'تم الاعتماد والنشر').then(function (r) { if (r && r.ok) { st.queue = null; return refresh(); } });
           }, true);
         }));
-      if (i.status === 'PENDING_REVIEW') { var pv = btn('👁️ معاينة المحاضرة ومشتقاتها قبل القرار', 'sg-gold sg-wide', function () { return previewLecture(i); }); pv.style.marginBottom = '8px'; c.appendChild(pv); }
+      }
+      if (i.status === 'PENDING_REVIEW' && can('qa_tab')) { var pv = btn('👁️ معاينة المحاضرة ومشتقاتها قبل القرار', 'sg-gold sg-wide', function () { return previewLecture(i); }); pv.style.marginBottom = '8px'; c.appendChild(pv); }
       c.appendChild(row); if (!rid) c.appendChild(h('p', 'sg-muted', 'أسند المحاضرة لمراجع أولاً')); body.appendChild(c);
     });
   }
@@ -3988,9 +4119,10 @@ const SanadStore = (function(){
     });
   }
 
-  /* ---------- ADMIN: السفراء والمقاعد ---------- */
+  /* ---------- السفراء والمقاعد ---------- */
   function tabSeats(body) {
-    body.appendChild(btn('➕ إضافة سفير جديد', 'sg-gold sg-wide', addSeatSheet));
+    var canAdd = can('manage_amb'), canRev = can('revoke_amb');
+    if (canAdd) body.appendChild(btn('➕ إضافة سفير جديد', 'sg-gold sg-wide', addSeatSheet));
     var A = st.dash.ambassadors || {}, pq = A.pending_qualification || [], seats = A.seats || [];
     body.appendChild(h('h3', null, 'طلبات بانتظار التأهيل والتفعيل (' + pq.length + ')')).style.margin = '16px 0 8px';
     if (!pq.length) body.appendChild(h('p', 'sg-muted', 'لا توجد طلبات حالياً.'));
@@ -3999,8 +4131,10 @@ const SanadStore = (function(){
       add(c, h('h3', null, p.full_name), h('p', null, 'الرقم الجامعي: ' + p.university_id + ' · واتساب: ' + p.whatsapp_number), h('p', null, 'البريد: ' + p.email + (p.telegram_username ? ' · @' + String(p.telegram_username).replace(/^@+/, '') : '')), h('p', 'sg-muted sg-code', p.reviewer_id + ' · ' + p.program + '-' + p.level + (p.group_code ? '-' + p.group_code : '')));
       if (p.has_qa_gate === false) c.appendChild(h('span', 'sg-badge sg-amber', 'إشعارات الشعبة فقط — قابل للتفعيل المباشر'));
       var row = h('div', 'sg-row'); row.style.marginTop = '8px';
-      add(row, btn('✅ تفعيل', 'sg-em sg-flex', function () { return manage({ sub_action: 'activate', reviewer_id: p.reviewer_id }, 'تم تفعيل السفير'); }), btn('❌ رفض', 'sg-red sg-flex', function () { confirmBox('رفض الطلب', 'سيعود المقعد ' + p.reviewer_id + ' شاغراً وتُمسح بيانات المرشح.', 'نعم، ارفض', function () { return manage({ sub_action: 'reject_or_revoke', reviewer_id: p.reviewer_id }, 'تم الرفض'); }, true); }));
-      c.appendChild(row); body.appendChild(c);
+      if (canAdd) row.appendChild(btn('✅ تفعيل', 'sg-em sg-flex', function () { return manage({ sub_action: 'activate', reviewer_id: p.reviewer_id }, 'تم تفعيل السفير'); }));
+      if (canRev) row.appendChild(btn('❌ رفض', 'sg-red sg-flex', function () { confirmBox('رفض الطلب', 'سيعود المقعد ' + p.reviewer_id + ' شاغراً وتُمسح بيانات المرشح.', 'نعم، ارفض', function () { return manage({ sub_action: 'reject_or_revoke', reviewer_id: p.reviewer_id }, 'تم الرفض'); }, true); }));
+      if (row.childNodes.length) c.appendChild(row);
+      body.appendChild(c);
     });
     body.appendChild(h('h3', null, 'سجل المقاعد (' + seats.length + ')')).style.margin = '16px 0 8px';
     var SB = { VACANT: ['شاغر', 'sg-mute'], INVITED: ['مدعو', 'sg-amber'], ACTIVE: ['نشط', 'sg-em'], SUSPENDED: ['موقوف', 'sg-red'], PENDING_QUALIFICATION: ['بانتظار التأهيل', 'sg-amber'] };
@@ -4009,10 +4143,14 @@ const SanadStore = (function(){
       add(top, h('h3', 'sg-code', x.reviewer_id), h('span', 'sg-badge ' + b[1], b[0])); add(c, top, h('p', null, x.program + ' · ' + x.level + ' · شعبة ' + (x.group_code || '—') + (x.full_name ? ' · ' + x.full_name : '')));
       if (x.status === 'ACTIVE') c.appendChild(h('p', 'sg-muted', 'متوسط الاستجابة: ' + x.avg_response_hours + ' س · عدد المراجعات: ' + x.total_reviewed));
       var row = h('div', 'sg-row');
-      if (x.status === 'INVITED' && x.invite_code) { add(row, h('span', 'sg-code sg-badge sg-mute', x.invite_code), btn('📋 نسخ الكود', '', function () { copy(x.invite_code); }), btn('❌ إلغاء الكود', 'sg-red', function () { return manage({ sub_action: 'reject_or_revoke', reviewer_id: x.reviewer_id }, 'أُلغي الكود'); })); }
-      if (x.status === 'VACANT') row.appendChild(btn('🔑 توليد كود دعوة', 'sg-em', function () { return manage({ sub_action: 'generate_invite', reviewer_id: x.reviewer_id }).then(function (r) { if (r && r.ok) inviteCard(r); }); }));
-      if (x.status === 'ACTIVE') row.appendChild(btn('⏸️ تعليق الصلاحية', 'sg-red', function () { confirmBox('تعليق الصلاحية', 'سيُعلَّق المقعد ' + x.reviewer_id + '.', 'نعم، علّق', function () { return manage({ sub_action: 'suspend', reviewer_id: x.reviewer_id }).then(function (r) { if (r && r.ok) { toast('تم التعليق'); lockedAlert(r.locked_lectures); } }); }, true); }));
-      c.appendChild(row); body.appendChild(c);
+      if (x.status === 'INVITED' && x.invite_code) {
+        if (canAdd) add(row, h('span', 'sg-code sg-badge sg-mute', x.invite_code), btn('📋 نسخ الكود', '', function () { copy(x.invite_code); }));
+        if (canRev) row.appendChild(btn('❌ إلغاء الكود', 'sg-red', function () { return manage({ sub_action: 'reject_or_revoke', reviewer_id: x.reviewer_id }, 'أُلغي الكود'); }));
+      }
+      if (x.status === 'VACANT' && canAdd) row.appendChild(btn('🔑 توليد كود دعوة', 'sg-em', function () { return manage({ sub_action: 'generate_invite', reviewer_id: x.reviewer_id }).then(function (r) { if (r && r.ok) inviteCard(r); }); }));
+      if (x.status === 'ACTIVE' && canRev) row.appendChild(btn('⏸️ تعليق الصلاحية', 'sg-red', function () { confirmBox('تعليق الصلاحية', 'سيُعلَّق المقعد ' + x.reviewer_id + '.', 'نعم، علّق', function () { return manage({ sub_action: 'suspend', reviewer_id: x.reviewer_id }).then(function (r) { if (r && r.ok) { toast('تم التعليق'); lockedAlert(r.locked_lectures); } }); }, true); }));
+      if (row.childNodes.length) c.appendChild(row);
+      body.appendChild(c);
     });
   }
   function lockedAlert(list) {
@@ -4052,6 +4190,138 @@ const SanadStore = (function(){
         }));
       }
       draw();
+    });
+  }
+
+  /* ---------- القيادة والتفويض (حصرياً لرئيس مجلس الإدارة ADMIN-01) ---------- */
+  function emptyPerms(val) {
+    var o = {}; EXEC_PERMS.forEach(function (x) { o[x[0]] = !!val; }); return o;
+  }
+  function countPerms(o) {
+    var n = 0; EXEC_PERMS.forEach(function (x) { if (o[x[0]]) n++; }); return n;
+  }
+  function permChecks(box, o, onChange) {
+    clear(box);
+    var allOn = countPerms(o) === EXEC_PERMS.length;
+    var top = h('div', 'sg-row sg-between');
+    top.appendChild(h('span', 'sg-label', 'الصلاحيات المفوّضة (' + countPerms(o) + ' / ' + EXEC_PERMS.length + ')'));
+    var tog = h('button', 'sg-chip' + (allOn ? ' sg-on' : ''), allOn ? 'إلغاء تحديد الكل' : 'تحديد الكل', { type: 'button' });
+    tog.addEventListener('click', function () {
+      var v = !allOn; EXEC_PERMS.forEach(function (x) { o[x[0]] = v; });
+      permChecks(box, o, onChange); if (onChange) onChange();
+    });
+    top.appendChild(tog); box.appendChild(top);
+    EXEC_PERMS.forEach(function (k) {
+      var l = h('label', 'sg-check'), i = h('input', null, null, { type: 'checkbox' });
+      i.checked = !!o[k[0]];
+      i.addEventListener('change', function () { o[k[0]] = i.checked; permChecks(box, o, onChange); if (onChange) onChange(); });
+      add(l, i, h('span', null, k[1])); box.appendChild(l);
+    });
+  }
+  function execInviteCard(r) {
+    sheet('🔑 كود التكليف القيادي (48 ساعة)', function (s, sh) {
+      add(s,
+        h('p', 'sg-muted', 'المنصب: ' + roleLabel(r.target_role || r.role) + (r.reviewer_id ? ' · المقعد: ' + r.reviewer_id : '')),
+        h('div', 'sg-bigcode sg-num', r.invite_code),
+        h('p', 'sg-muted', 'صالح لمرة واحدة حتى: ' + fmt(r.invite_expires_at) + ' (48 ساعة)'),
+        btn('📋 نسخ الكود', 'sg-gold sg-wide', function () { copy(r.invite_code); }),
+        btn('إغلاق', 'sg-wide', function () { sh.close(); })
+      );
+    });
+  }
+  function loadTeam() {
+    return api('admin-manage-leadership', { sub_action: 'list_team' }).then(function (r) {
+      st.team = r || { ok: false, message_ar: 'تعذّر تحميل فريق القيادة.' }; renderRoom();
+    });
+  }
+  function editExecPerms(m) {
+    var o = permObj(m), rid = m.reviewer_id || m.leader_id || m.id;
+    sheet('✏️ تعديل صلاحيات ' + (m.full_name || rid), function (s, sh) {
+      var box = h('div'); s.appendChild(box); permChecks(box, o);
+      s.appendChild(btn('💾 حفظ الصلاحيات لحظياً', 'sg-em sg-wide', function () {
+        return api('admin-manage-leadership', { sub_action: 'update_permissions', reviewer_id: rid, permissions: o }).then(function (r) {
+          if (!r.ok) return toast(errMsg(r), true);
+          toast('تم تحديث الصلاحيات بنجاح'); sh.close(); st.team = undefined; renderRoom();
+        });
+      }));
+    });
+  }
+  function tabLeadership(body) {
+    if (!isChairman()) return add(body, h('div', 'sg-card', '🔒 هذا القسم حصري لرئيس مجلس الإدارة.'));
+    var L = st.lead || (st.lead = { role: 'DIRECTOR', perms: emptyPerms(true) });
+
+    var card = h('div', 'sg-card'); add(card, h('h3', null, '🏛️ إصدار كود ترقية (مدير / نائب مدير)'));
+    card.appendChild(h('span', 'sg-label', 'الرتبة'));
+    chips(card, [{ v: 'DIRECTOR', l: 'المدير' }, { v: 'DEPUTY_DIRECTOR', l: 'نائب المدير' }], L.role, function (v) { L.role = v; renderRoom(); });
+    var pbox = h('div'); card.appendChild(pbox); permChecks(pbox, L.perms);
+    card.appendChild(btn('🔑 توليد كود تفعيل (صالح 48 ساعة)', 'sg-gold sg-wide', function () {
+      if (countPerms(L.perms) === 0) { toast('اختر صلاحية واحدة على الأقل قبل توليد الكود', true); return Promise.resolve(); }
+      return api('admin-manage-leadership', { sub_action: 'generate_code', target_role: L.role, permissions: L.perms }).then(function (r) {
+        if (!r.ok) return toast(errMsg(r), true);
+        st.team = undefined; execInviteCard(r); renderRoom();
+      });
+    }));
+    add(body, card);
+
+    add(body, h('h3', null, 'الإدارة التنفيذية الحالية')).style.margin = '16px 0 8px';
+    if (st.team === undefined) { st.team = null; loadTeam(); }
+    if (st.team === null) return add(body, h('div', 'sg-spin', 'جارٍ تحميل فريق القيادة…'));
+    if (!st.team.ok) {
+      add(body, h('div', 'sg-card', errMsg(st.team)), btn('🔄 إعادة المحاولة', 'sg-wide', function () { st.team = undefined; renderRoom(); }));
+      return;
+    }
+
+    var members = st.team.members || st.team.team || st.team.leaders || [];
+    if (!members.length) return add(body, h('div', 'sg-card', 'لا توجد مقاعد قيادية مكلّفة بعد.'));
+    var SB = { ACTIVE: ['نشط', 'sg-em'], INVITED: ['بانتظار التفعيل', 'sg-amber'], SUSPENDED: ['موقوف', 'sg-red'], VACANT: ['ملغى / شاغر', 'sg-mute'] };
+    members.forEach(function (m) {
+      var rid = m.reviewer_id || m.leader_id || m.id;
+      var name = m.full_name || m.name || rid;
+      var sb = SB[m.status] || [m.status || '', 'sg-mute'];
+      var c = h('div', 'sg-card'), top = h('div', 'sg-row sg-between');
+      add(top, h('h3', null, name), h('span', 'sg-badge ' + sb[1], sb[0]));
+      add(c, top, h('p', 'sg-muted sg-code', rid + ' · ' + roleLabel(m.role) + (m.university_id ? ' · رقم جامعي: ' + m.university_id : '')));
+      var labs = activePermLabels(m), badges = h('div', 'sg-row');
+      if (labs.length) labs.forEach(function (l) { badges.appendChild(h('span', 'sg-badge sg-em', l)); });
+      else badges.appendChild(h('span', 'sg-badge sg-mute', 'بدون صلاحيات مفعّلة'));
+      c.appendChild(badges);
+
+      var row = h('div', 'sg-row'); row.style.marginTop = '8px';
+      if (m.status === 'INVITED' && m.invite_code) {
+        add(row, h('span', 'sg-code sg-badge sg-amber', m.invite_code),
+          btn('📋 نسخ الكود', '', function () { copy(m.invite_code); }),
+          btn('✏️ الصلاحيات', '', function () { editExecPerms(m); }),
+          btn('❌ إلغاء الكود', 'sg-red', function () {
+            confirmBox('إلغاء كود التكليف', 'سيُلغى كود المقعد ' + rid + ' ولن يعود صالحاً للتفعيل.', 'نعم، ألغِ الكود', function () {
+              return api('admin-manage-leadership', { sub_action: 'revoke_invite', reviewer_id: rid }).then(function (r) {
+                if (!r.ok) return toast(errMsg(r), true);
+                toast('تم إلغاء الكود'); st.team = undefined; renderRoom();
+              });
+            }, true);
+          }));
+      } else if (m.status === 'ACTIVE') {
+        add(row,
+          btn('✏️ تعديل الصلاحيات', 'sg-flex', function () { editExecPerms(m); }),
+          btn('⏸️ تجميد المقعد', 'sg-red sg-flex', function () {
+            confirmBox('تجميد المقعد الإداري', 'سيُجمَّد مقعد ' + name + ' (' + rid + ') وتُسحب صلاحياته فوراً.', 'نعم، جمّد', function () {
+              return api('admin-manage-leadership', { sub_action: 'suspend', reviewer_id: rid }).then(function (r) {
+                if (!r.ok) return toast(errMsg(r), true);
+                toast('تم تجميد المقعد'); st.team = undefined; renderRoom();
+              });
+            }, true);
+          }));
+      } else if (m.status === 'SUSPENDED' && m.telegram_chat_id) {
+        add(row,
+          btn('▶️ إعادة التفعيل', 'sg-em sg-flex', function () {
+            return api('admin-manage-leadership', { sub_action: 'reactivate', reviewer_id: rid }).then(function (r) {
+              if (!r.ok) return toast(errMsg(r), true);
+              toast('تمت إعادة التفعيل'); st.team = undefined; renderRoom();
+            });
+          }),
+          btn('✏️ الصلاحيات', 'sg-flex', function () { editExecPerms(m); }));
+      }
+      if (row.childNodes.length) c.appendChild(row);
+      body.appendChild(c);
     });
   }
 
@@ -4099,15 +4369,15 @@ const SanadStore = (function(){
       return [a, { key: '__EXAM_QA__', status: 'READY', content: '', exam_label: '📝 الأسئلة والإجابات النموذجية (10 أسئلة)' }];
     }
     var l = (i.derivatives || []).filter(function (d) { return d.key !== 'Video_URL' || (d.status === 'READY' && !isEmpty(d.content)); });
-    var a = null, p = null; l.forEach(function (d) { if (d.key === 'Audio_URL') a = d; else if (d.key === 'Podcast_URL') p = d; });
+    var a2 = null, p = null; l.forEach(function (d) { if (d.key === 'Audio_URL') a2 = d; else if (d.key === 'Podcast_URL') p = d; });
     function ok(d) { return !!d && d.status === 'READY' && !isEmpty(d.content); }
-    var pick = ok(a) ? a : ok(p) ? p : (a || p);
+    var pick = ok(a2) ? a2 : ok(p) ? p : (a2 || p);
     return l.filter(function (d) { return (d.key !== 'Audio_URL' && d.key !== 'Podcast_URL') || d === pick; });
   }
   function coreDs(i) { return visDs(i); }
   function missingDs(i) { return coreDs(i).filter(function (d) { return d.status !== 'READY'; }); }
   function loadQueue() { return api('ambassador-get-queue', {}).then(function (r) { st.queue = r; renderRoom(); }); }
-  function afterDecision() { st.open = null; var p = [loadQueue(), refresh()]; if (me && me.role === 'ADMIN') p.push(loadDash()); return Promise.all(p); }
+  function afterDecision() { st.open = null; var p = [loadQueue(), refresh()]; if (isLeadership() && (can('maestro') || can('radar') || can('seats_tab') || isChairman())) p.push(loadDash()); return Promise.all(p); }
   function previewLecture(i) {
     return api('ambassador-get-queue', {}).then(function (r) {
       st.queue = r; if (!r || !r.ok) return toast(errMsg(r), true);
@@ -4121,7 +4391,7 @@ const SanadStore = (function(){
     var rf = btn('🔄 تحديث', 'sg-wide', function () { return loadQueue().then(function () { toast('تم تحديث القائمة'); }); }); rf.style.marginBottom = '10px'; body.appendChild(rf);
     if (!q.ok) return calm(body, 'تعذّر التحميل', errMsg(q));
     if (!q.items.length) return calm(body, '📭 لا توجد محاضرات معلّقة', 'ستظهر هنا المحاضرات المرسلة للمراجعة ضمن نطاقك.');
-    var admin = me.role === 'ADMIN';
+    var lead = isLeadership();
     q.items.forEach(function (i) {
       var c = h('div', 'sg-card'), hw = i.hours_waiting, cls = hw === null ? 'sg-mute' : hw < 24 ? 'sg-em' : hw <= 48 ? 'sg-amber' : 'sg-red';
       var lock = i.locked_by_me ? 'مقفلة باسمك' : i.is_locked ? 'استلمها: ' + (i.locked_by_name || i.locked_by_reviewer_id) : 'متاحة';
@@ -4130,7 +4400,7 @@ const SanadStore = (function(){
       if (core.length) bs.appendChild(h('span', 'sg-badge ' + (rd === core.length ? 'sg-em' : 'sg-amber'), 'المشتقات الجاهزة: ' + rd + ' / ' + core.length));
       add(c, add(h('div', 'sg-row sg-between'), h('h3', null, i.lesson_title), h('span', 'sg-badge ' + cls, hw === null ? '—' : Math.round(hw) + ' س')), h('p', 'sg-muted', i.course_name + ' — ' + i.unit_title), bs);
       var row = h('div', 'sg-row'); row.style.marginTop = '8px';
-      if (i.show_claim_button && !admin) row.appendChild(btn('📥 استلام المحاضرة للمراجعة', 'sg-em sg-flex', function () { return claim(i); }));
+      if (i.show_claim_button && !lead) row.appendChild(btn('📥 استلام المحاضرة للمراجعة', 'sg-em sg-flex', function () { return claim(i); }));
       row.appendChild(btn('🔍 فتح للفحص والمعاينة', 'sg-gold sg-flex', function () { st.open = i; st.dtab = 0; renderRoom(); })); c.appendChild(row); body.appendChild(c);
     });
   }
@@ -4174,7 +4444,7 @@ const SanadStore = (function(){
   }
   function openExt(url) { var t = window.Telegram && window.Telegram.WebApp; if (t && typeof t.openLink === 'function') t.openLink(url); else window.open(url, '_blank', 'noopener'); }
   function mmParse(text) {
-    var root = { children: [] }, stack = [{ indent: -1, node: root }], found = false, lastH = null;
+    var root = { children: [] }, stack2 = [{ indent: -1, node: root }], found = false, lastH = null;
     String(text).replace(/\r/g, '').split('\n').forEach(function (raw) {
       if (!raw.trim() || /^\s*(```|mindmap\b)/i.test(raw)) return;
       var hm = raw.match(/^\s*(#{1,6})\s+/), bm = raw.match(/^([ \t]*)([-*\u2022+]|\d+[.)])\s+/), indent;
@@ -4183,8 +4453,8 @@ const SanadStore = (function(){
       else indent = (lastH === null ? 0 : lastH + 2) + raw.match(/^\s*/)[0].replace(/\t/g, '    ').length;
       var label = raw.trim().replace(/^(#{1,6}|[-*\u2022+]|\d+[.)])\s+/, '').replace(/\*\*|__/g, '').trim();
       if (!label) return;
-      while (stack.length > 1 && stack[stack.length - 1].indent >= indent) stack.pop();
-      var node = { title: label, children: [] }; stack[stack.length - 1].node.children.push(node); stack.push({ indent: indent, node: node });
+      while (stack2.length > 1 && stack2[stack2.length - 1].indent >= indent) stack2.pop();
+      var node = { title: label, children: [] }; stack2[stack2.length - 1].node.children.push(node); stack2.push({ indent: indent, node: node });
     });
     return found ? root.children : [];
   }
@@ -4206,7 +4476,7 @@ const SanadStore = (function(){
     }
     roots.forEach(function (n) { ul.appendChild(build(n, 0)); }); return add(wrap, tools, ul);
   }
-  /* ---------- معاينة اختبار نهاية الوحدة (المرحلة 4) ---------- */
+  /* ---------- معاينة اختبار نهاية الوحدة ---------- */
   function initD() { return cfg.getInitData ? cfg.getInitData() : ((window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || ''); }
   function examFetch(i) {
     var p = new URLSearchParams(); p.set('action', 'get-lesson'); p.set('initData', initD()); p.set('lesson_code', i.lesson_code); p.set('course_code', i.course_code || '');
@@ -4342,31 +4612,37 @@ const SanadStore = (function(){
     add(hc, h('h3', null, i.lesson_title), h('p', 'sg-muted', (i.course_name || '') + (i.unit_title ? ' — ' + i.unit_title : '')), h('p', 'sg-muted sg-code', (i.course_code ? i.course_code + ' / ' : '') + i.lesson_code));
     hc.appendChild(h('span', 'sg-badge ' + (miss.length ? 'sg-amber' : 'sg-em'), 'المشتقات الجاهزة: ' + (core.length - miss.length) + ' / ' + core.length));
     if (miss.length) hc.appendChild(h('div', 'sg-note', '⚠️ تنبيه جودة: مشتقات أساسية ناقصة — ' + miss.map(dName).join('، ') + '. راجعها قبل اتخاذ القرار.'));
+    if (isLeadership() && !can('approve')) hc.appendChild(h('p', 'sg-muted', '👁️ وضع المعاينة والمراجعة — صلاحية الاعتماد والنشر غير مفعّلة لهذا الحساب.'));
     add(body, hc, nav, ds[st.dtab] ? derivative(ds[st.dtab]) : null);
-    var locked = me.role !== 'ADMIN' && i.is_locked && !i.locked_by_me, foot = h('div', 'sg-foot');
-    var ok = btn('✅ اعتماد ونشر المحاضرة', 'sg-em sg-flex', function () {
-      var m = 'ستُنشر «' + i.lesson_title + '» للطلاب فوراً. هل أنت متأكد؟';
-      if (miss.length) m = '⚠️ تحذير: المشتقات التالية ناقصة وستُنشر المحاضرة بدونها:\n' + miss.map(dName).join('، ') + '\n\n' + m;
-      confirmBox('اعتماد ونشر', m, 'نعم، اعتمد', function () {
-        var data = { lesson_code: i.lesson_code, decision: 'APPROVE', reviewer_notes: '' }; if (i.course_code) data.course_code = i.course_code;
-        return api('ambassador-review-decision', data).then(function (r) { if (!r.ok) return toast(errMsg(r), true); toast('تم الاعتماد والنشر'); return afterDecision(); });
-      }, miss.length > 0);
-    });
+    var locked = !isLeadership() && i.is_locked && !i.locked_by_me, foot = h('div', 'sg-foot');
+    if (can('approve')) {
+      var ok = btn('✅ اعتماد ونشر المحاضرة', 'sg-em sg-flex', function () {
+        var m = 'ستُنشر «' + i.lesson_title + '» للطلاب فوراً. هل أنت متأكد؟';
+        if (miss.length) m = '⚠️ تحذير: المشتقات التالية ناقصة وستُنشر المحاضرة بدونها:\n' + miss.map(dName).join('، ') + '\n\n' + m;
+        confirmBox('اعتماد ونشر', m, 'نعم، اعتمد', function () {
+          var data = { lesson_code: i.lesson_code, decision: 'APPROVE', reviewer_notes: '' }; if (i.course_code) data.course_code = i.course_code;
+          return api('ambassador-review-decision', data).then(function (r) { if (!r.ok) return toast(errMsg(r), true); toast('تم الاعتماد والنشر'); return afterDecision(); });
+        }, miss.length > 0);
+      });
+      if (locked) ok.disabled = true;
+      foot.appendChild(ok);
+    }
     var no = btn('✏️ إرجاع للتعديل', 'sg-red sg-flex', function () { rejectSheet(i.lesson_code, function () { toast('أُرجعت للتعديل'); afterDecision(); }, i.course_code); });
-    if (locked) { ok.disabled = true; no.disabled = true; } add(foot, ok, no);
+    if (locked) no.disabled = true;
+    foot.appendChild(no);
     ov.appendChild(foot);
   }
 
   /* ---------- إشعارات الشعبة ---------- */
   function alertsTab(body) {
-    add(body, h('span', 'sg-badge sg-em', 'نطاق البث: ' + me.program + ' · ' + me.level + ' · شعبة ' + (me.group_code || 'الكل')));
+    add(body, h('span', 'sg-badge sg-em', 'نطاق البث: ' + (me.program ? me.program + ' · ' + me.level + ' · شعبة ' + (me.group_code || 'الكل') : 'كل البرامج والشعب')));
     var wrap = h('div', 'sg-chips'); wrap.style.marginTop = '10px';
     [['DOCTOR_ABSENCE', '🚫 إلغاء محاضرة لغياب الدكتور'], ['MAKEUP_LECTURE', '📅 إعلان محاضرة تعويضية']].forEach(function (t) { var b = h('button', 'sg-chip' + (st.atype === t[0] ? ' sg-on' : ''), t[1], { type: 'button' }); b.addEventListener('click', function () { st.atype = t[0]; renderRoom(); }); wrap.appendChild(b); }); body.appendChild(wrap);
     var ab = st.atype === 'DOCTOR_ABSENCE', F = h('div', 'sg-card'); body.appendChild(F);
     var course = field(F, 'رمز المقرر (اختياري)', 'text', 'CAH-ACC-101'), title = field(F, ab ? 'عنوان المحاضرة (اختياري عند تحديد المقرر)' : 'عنوان المحاضرة (إلزامي)', 'text'), date = field(F, ab ? 'التاريخ (إلزامي)' : 'تاريخ التعويض (إلزامي)', 'date'), time = field(F, ab ? 'الوقت (اختياري)' : 'الوقت (إلزامي)', 'time');
     var extra = field(F, ab ? 'ملاحظة (اختياري)' : 'القاعة / المكان (اختياري)', 'text');
     var pv = h('div', 'sg-pre'), go = btn('📤 بث الإشعار الآن', 'sg-gold sg-wide', send);
-    function msg() { var t = title.value.trim() || course.value.trim(); return ab ? '🚫 إشعار من سفير الشعبة\nتم إلغاء محاضرة ' + t + (date.value ? ' بتاريخ ' + date.value : '') + (time.value ? ' الساعة ' + time.value : '') + ' لغياب الدكتور.' + (extra.value ? '\n' + extra.value : '') : '📅 إعلان محاضرة تعويضية\nالمحاضرة: ' + t + '\nالتاريخ: ' + date.value + '\nالوقت: ' + time.value + (extra.value ? '\nالمكان: ' + extra.value : ''); }
+    function msg() { var t = title.value.trim() || course.value.trim(); return ab ? (isLeadership() ? '🚫 إشعار من إدارة سَنَد\n' : '🚫 إشعار من سفير الشعبة\n') + 'تم إلغاء محاضرة ' + t + (date.value ? ' بتاريخ ' + date.value : '') + (time.value ? ' الساعة ' + time.value : '') + ' لغياب الدكتور.' + (extra.value ? '\n' + extra.value : '') : '📅 إعلان محاضرة تعويضية\nالمحاضرة: ' + t + '\nالتاريخ: ' + date.value + '\nالوقت: ' + time.value + (extra.value ? '\nالمكان: ' + extra.value : ''); }
     function upd() { pv.textContent = msg(); var okf = ab ? (date.value && (title.value.trim() || course.value.trim())) : (title.value.trim() && date.value && time.value); go.disabled = !okf; }
     [course, title, date, time, extra].forEach(function (e) { e.addEventListener('input', upd); }); upd();
     add(body, h('span', 'sg-label', 'معاينة الرسالة كما ستصل للطلاب'), pv, h('div', null), go);
@@ -4377,24 +4653,154 @@ const SanadStore = (function(){
     }
   }
 
-  /* ---------- تفعيل حساب سفير ---------- */
+  /* ---------- بوابة تفعيل العضوية الموحدة (السفير + ترقية الإدارة) ---------- */
+  function execKindOf(codeStr) {
+    var v = String(codeStr || '').trim().toUpperCase();
+    if (v.indexOf('DIR-') === 0 || v.indexOf('MGR-') === 0) return 'DIRECTOR';
+    if (v.indexOf('DEP-') === 0) return 'DEPUTY_DIRECTOR';
+    return '';
+  }
+  function commissionCard(r) {
+    sheet('🏛️ بطاقة التكليف الرسمية', function (s, sh) {
+      add(s,
+        h('p', null, 'تم تفعيل تكليفك بنجاح بصفتك: ' + roleLabel(r.role || r.target_role) + (r.seat_code ? ' (' + r.seat_code + ')' : '')),
+        r.promoted_from_seat ? h('div', 'sg-note', '✅ تمت ترقية حسابك من مقعد السفير (' + r.promoted_from_seat + ') وإخلاؤه تلقائياً مع الاحتفاظ برقمك الجامعي.') : null
+      );
+      var labs = activePermLabels(r);
+      if (labs.length) {
+        s.appendChild(h('span', 'sg-label', 'نطاق الصلاحيات المفوّضة لك حالياً:'));
+        var row = h('div', 'sg-row'); row.style.marginBottom = '12px';
+        labs.forEach(function (l) { row.appendChild(h('span', 'sg-badge sg-em', l)); });
+        s.appendChild(row);
+      }
+      add(s,
+        btn('🏛️ الدخول إلى غرفة القيادة', 'sg-gold sg-wide', function () {
+          sh.close(); return refresh().then(function () { openRoom(); });
+        }),
+        btn('إغلاق', 'sg-wide', function () { sh.close(); refresh(); })
+      );
+    });
+  }
   function openRegister() {
-    sheet('🔑 تفعيل حساب سفير سَنَد', function (s, sh) {
-      var code = field(s, 'كود الدعوة', 'text', 'SND-XXXX-NN'), name = field(s, 'الاسم الرباعي', 'text'), uid = field(s, 'الرقم الجامعي', 'text'), wa = field(s, 'رقم الواتساب', 'tel'), em = field(s, 'البريد الإلكتروني', 'email');
-      code.classList.add('sg-code'); wa.setAttribute('inputmode', 'tel'); em.setAttribute('dir', 'ltr');
-      var l = h('label', 'sg-check'), pl = h('input', null, null, { type: 'checkbox' }); add(l, pl, h('span', null, 'أُقرّ بالتزامي بـ «ميثاق الأمانة العلمية والسرية».')); s.appendChild(l);
-      var go = btn('إرسال طلب التفعيل', 'sg-em sg-wide', function () {
-        return api('ambassador-register', { telegram_username: tuser(), invite_code: code.value.trim().toUpperCase(), full_name: name.value.trim(), university_id: uid.value.trim(), whatsapp_number: wa.value.trim(), email: em.value.trim(), pledge_accepted: pl.checked === true }).then(function (r) {
+    sheet('🔑 تفعيل عضوية فريق سَنَد', function (s, sh) {
+      var badge = h('div'), promoNote = h('div'), previewInfo = null, lastChecked = '';
+      var isLocalAmb = !!me && normRole(me.role) === 'AMBASSADOR';
+      s.appendChild(badge); s.appendChild(promoNote);
+
+      var gCode = h('div'), gName = h('div'), gUid = h('div'), gWa = h('div'), gEm = h('div');
+      s.appendChild(gCode); s.appendChild(gName); s.appendChild(gUid); s.appendChild(gWa); s.appendChild(gEm);
+
+      var code = field(gCode, 'كود الدعوة', 'text', 'أدخل كود الدعوة الخاص بك');
+      code.classList.add('sg-code'); code.setAttribute('autocapitalize', 'characters');
+      var name = field(gName, 'الاسم الرباعي', 'text');
+      var uid = field(gUid, 'الرقم الجامعي', 'text');
+      var wa = field(gWa, 'رقم الواتساب', 'tel'); wa.setAttribute('inputmode', 'tel');
+      var em = field(gEm, 'البريد الإلكتروني', 'email'); em.setAttribute('dir', 'ltr');
+
+      if (isLocalAmb) {
+        if (me.full_name) name.value = me.full_name;
+        if (me.university_id) uid.value = me.university_id;
+        if (me.whatsapp_number) wa.value = me.whatsapp_number;
+        if (me.email) em.value = me.email;
+      }
+
+      var pl = h('input', null, null, { type: 'checkbox' }), pLbl = h('span', null, PLEDGE_AMB), pw = h('label', 'sg-check');
+      add(pw, pl, pLbl); s.appendChild(pw);
+
+      function isExec() {
+        if (previewInfo && previewInfo.ok && (previewInfo.target_role === 'DIRECTOR' || previewInfo.target_role === 'DEPUTY_DIRECTOR')) return previewInfo.target_role;
+        return execKindOf(code.value);
+      }
+      function isPromo() {
+        if (!isExec()) return false;
+        if (previewInfo && previewInfo.ok) return !!previewInfo.is_existing_ambassador;
+        return isLocalAmb;
+      }
+      function chk() {
+        var ex = isExec(), pr = isPromo();
+        var needUid = !ex || pr;
+        var ready = code.value.trim() !== '' && name.value.trim() !== '' && wa.value.trim() !== '' && em.value.trim() !== '' && pl.checked && (!needUid || uid.value.trim() !== '');
+        go.disabled = !ready;
+      }
+      function paint() {
+        var ex = isExec(), pr = isPromo();
+        clear(badge); clear(promoNote);
+        if (ex) {
+          badge.appendChild(h('span', 'sg-badge', '🏛️ تكليف إداري: ' + roleLabel(ex)));
+          if (pr) promoNote.appendChild(h('div', 'sg-note', '🔄 سيتم ترقية حسابك إلى غرفة القيادة وإخلاء مقعد السفير السابق تلقائياً مع الاحتفاظ برقمك الجامعي كما هو.'));
+        }
+        gUid.style.display = (ex && !pr) ? 'none' : '';
+        pLbl.textContent = ex ? PLEDGE_EXEC : PLEDGE_AMB;
+        chk();
+      }
+      function checkPreview() {
+        var v = code.value.trim().toUpperCase();
+        if (!execKindOf(v) || v.length < 8 || v === lastChecked) return;
+        lastChecked = v;
+        api('preview-invite', { invite_code: v }).then(function (r) {
+          if (code.value.trim().toUpperCase() !== v) return;
+          previewInfo = (r && r.ok) ? r : null;
+          if (previewInfo && previewInfo.existing_profile) {
+            var ep = previewInfo.existing_profile;
+            if (ep.full_name && !name.value.trim()) name.value = ep.full_name;
+            if (ep.university_id && !uid.value.trim()) uid.value = ep.university_id;
+            if (ep.whatsapp_number && !wa.value.trim()) wa.value = ep.whatsapp_number;
+            if (ep.email && !em.value.trim()) em.value = ep.email;
+          }
+          paint();
+        });
+      }
+
+      var go = btn('تفعيل العضوية', 'sg-em sg-wide', function () {
+        var ex = isExec(), pr = isPromo(), v = code.value.trim().toUpperCase(), p;
+        if (ex) {
+          p = api('leadership-register', {
+            telegram_username: tuser(),
+            invite_code: v,
+            full_name: name.value.trim(),
+            university_id: pr ? uid.value.trim() : '',
+            whatsapp_number: wa.value.trim(),
+            email: em.value.trim(),
+            pledge_accepted: pl.checked === true
+          });
+        } else {
+          p = api('ambassador-register', {
+            telegram_username: tuser(),
+            invite_code: v,
+            full_name: name.value.trim(),
+            university_id: uid.value.trim(),
+            whatsapp_number: wa.value.trim(),
+            email: em.value.trim(),
+            pledge_accepted: pl.checked === true
+          });
+        }
+        return p.then(function (r) {
           if (!r.ok) return toast(errMsg(r), true);
-          sh.close(); sheet('✅ تم استلام تسجيلك', function (s2, sh2) { add(s2, h('p', null, r.message_ar || ''), btn('حسناً', 'sg-em sg-wide', function () { sh2.close(); refresh(); })); });
+          sh.close();
+          if (ex) commissionCard(r);
+          else sheet('✅ تم استلام تسجيلك', function (s2, sh2) { add(s2, h('p', null, r.message_ar || ''), btn('حسناً', 'sg-em sg-wide', function () { sh2.close(); refresh(); })); });
         });
       });
-      function chk() { go.disabled = !(pl.checked && code.value.trim() && name.value.trim() && uid.value.trim() && wa.value.trim() && em.value.trim()); }
-      [code, name, uid, wa, em, pl].forEach(function (e) { e.addEventListener('input', chk); e.addEventListener('change', chk); }); chk(); s.appendChild(go);
+      s.appendChild(go);
+
+      code.addEventListener('input', function () {
+        var up = code.value.toUpperCase(); if (up !== code.value) code.value = up;
+        if (up.trim() !== lastChecked) previewInfo = null;
+        paint();
+        if (execKindOf(up) && up.trim().length >= 8) checkPreview();
+      });
+      code.addEventListener('blur', checkPreview);
+      [name, uid, wa, em].forEach(function (e) { e.addEventListener('input', chk); });
+      pl.addEventListener('change', chk);
+      paint();
     });
   }
   function mountRegisterLink(container) {
-    var b = h('button', 'sg-link', '🔑 هل لديك كود دعوة سفير؟ فعّل حسابك هنا', { type: 'button' }); b.style.fontFamily = "'Tajawal',sans-serif"; b.addEventListener('click', openRegister); container.appendChild(b); return b;
+    var b = h('button', 'sg-link', '🔑 هل لديك كود دعوة من فريق سَنَد؟ فعّل عضويتك من هنا', { type: 'button' });
+    b.style.fontFamily = "'Tajawal',sans-serif";
+    b.addEventListener('click', openRegister);
+    container.appendChild(b);
+    return b;
   }
 
   window.SanadGovernanceUI = { init: function (o) { cfg = o || {}; return refresh(); }, refresh: refresh, openRoom: openRoom, closeRoom: closeRoom, openRegister: openRegister, mountRegisterLink: mountRegisterLink };
